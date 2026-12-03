@@ -946,6 +946,15 @@ what was wrong, what was tried, what the tradeoff is. Non-user-facing work takes
 a `ci:`/`docs:`/`chore:` prefix (GoReleaser filters those out of the changelog).
 Commits are co-authored with the trailer.
 
+**Every name in an example is invented.** Help prose, docs, comments, test
+fixtures and commit messages name repositories from the README's world —
+`storefront`, `checkout-api`, `acme`, `myrepo` — with slugs, branches and paths
+to match, and never one copied from a real machine's `tw ls`, a real incident
+or a real temp directory. An incident write-up keeps what happened and why it
+mattered, and drops the names. The repository is public, and every tagged
+version's source stays on the Go module proxy for good, so a name that lands
+here cannot be taken back.
+
 ## Tests
 
 `newFixture(t, extraConfig)` in `internal/cli/cli_test.go` is the workhorse: a

@@ -127,22 +127,22 @@ func TestTheBaseCheckoutIsNotRemovable(t *testing.T) {
 // typed.
 func TestAnUnambiguousPrefixNamesAWorktree(t *testing.T) {
 	f := newFixture(t, "")
-	f.mustRun("new", "eng-1646-app-landing-page-redesign")
+	f.mustRun("new", "eng-2351-checkout-summary-redesign")
 
 	for _, cmd := range []string{"cd", "resume", "rm"} {
 		t.Run(cmd, func(t *testing.T) {
-			r := f.exec(cmd, "eng-1646")
+			r := f.exec(cmd, "eng-2351")
 			if r.err != nil {
 				t.Fatalf("%s: %v\n%s", cmd, r.err, r.both())
 			}
 			// The expansion is reported rather than applied silently: rm is on
 			// this list, and it deletes what it resolved to.
-			if !strings.Contains(r.stderr, "eng-1646 matches worktree eng-1646-app-landing-page-redesign") {
+			if !strings.Contains(r.stderr, "eng-2351 matches worktree eng-2351-checkout-summary-redesign") {
 				t.Errorf("stderr = %q, want the expansion reported", r.stderr)
 			}
 			// cd and rm answer with a path, so the path they resolved to is part
 			// of the answer. resume answers with a window, and names it instead.
-			if cmd != "resume" && !strings.Contains(r.both(), f.DirFor("eng-1646-app-landing-page-redesign")) {
+			if cmd != "resume" && !strings.Contains(r.both(), f.DirFor("eng-2351-checkout-summary-redesign")) {
 				t.Errorf("output = %q, want the resolved worktree", r.both())
 			}
 		})
@@ -282,7 +282,7 @@ func TestNewRejectsSlugsGitWouldRefuse(t *testing.T) {
 
 	// And the ordinary shapes still pass, so the rules above have not quietly
 	// outlawed a normal slug.
-	for _, slug := range []string{"eng-1646", "eng-1646-white-screen", "v1.2", "under_score", "UPPER"} {
+	for _, slug := range []string{"eng-2351", "eng-2351-empty-basket", "v1.2", "under_score", "UPPER"} {
 		t.Run("allows "+slug, func(t *testing.T) {
 			if _, err := f.run("new", slug); err != nil {
 				t.Errorf("slug %q was rejected: %v", slug, err)

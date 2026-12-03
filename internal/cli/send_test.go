@@ -234,13 +234,13 @@ func TestSendResolvesASlugTheWayResumeDoes(t *testing.T) {
 	requireTmux(t)
 	config, marker := receives(t)
 	f := newFixture(t, config)
-	f.mustRun("new", "eng-1646-app-landing-page")
+	f.mustRun("new", "eng-2351-checkout-summary")
 
-	r := f.exec("send", "eng-1646", "carry on")
+	r := f.exec("send", "eng-2351", "carry on")
 	if r.err != nil {
 		t.Fatalf("send: %v\n%s", r.err, r.both())
 	}
-	if !strings.Contains(r.stderr, "eng-1646 matches worktree eng-1646-app-landing-page") {
+	if !strings.Contains(r.stderr, "eng-2351 matches worktree eng-2351-checkout-summary") {
 		t.Errorf("stderr = %q, want the expansion reported", r.stderr)
 	}
 	waitForContent(t, marker, "carry on", "the message")

@@ -159,13 +159,13 @@ func TestCloseWithNoWindowOpenSaysWhatIsOpen(t *testing.T) {
 func TestCloseResolvesASlugPrefix(t *testing.T) {
 	requireTmux(t)
 	f := newFixture(t, "command = 'sleep 300'\n")
-	f.mustRun("new", "eng-1646-app-landing-page")
+	f.mustRun("new", "eng-2351-checkout-summary")
 
-	r := f.exec("close", "eng-1646")
+	r := f.exec("close", "eng-2351")
 	if r.err != nil {
 		t.Fatalf("close: %v\n%s", r.err, r.both())
 	}
-	if !strings.Contains(r.stderr, "eng-1646 matches worktree eng-1646-app-landing-page") {
+	if !strings.Contains(r.stderr, "eng-2351 matches worktree eng-2351-checkout-summary") {
 		t.Errorf("stderr = %q, want the expansion reported", r.stderr)
 	}
 	if got := windowsIn(t, "proj"); len(got) != 0 {

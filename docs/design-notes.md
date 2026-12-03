@@ -551,8 +551,8 @@ meaning of that line changes, in every repository, from "the eng-1 worktree
 here" to "the eng-1 worktree over there". That is a deletion moving under
 somebody on the strength of a file they did not edit. A flag cannot be confused
 with a prefix, a slug or a window name, and it leaves the prefix mechanism
-working on the slug: `tw new --repo cibo bug/eng-1` branches `bug/eng-1` in
-cibo.
+working on the slug: `tw new --repo storefront bug/eng-1` branches `bug/eng-1`
+in storefront.
 
 **The flag works everywhere and the positional stays where it was.** These are
 not two spellings of one thing so much as a general form and a shorthand: the
@@ -574,8 +574,8 @@ another repository's branch.
 ### Every message names the repository it is about
 
 `new` says whose base branch it is forking from, in the line that was already
-naming the branch: `creating branch bug/eng-1 off cibo's origin/main`. The
-possessive puts the repository against the thing that identifies it least
+naming the branch: `creating branch bug/eng-1 off storefront's origin/main`.
+The possessive puts the repository against the thing that identifies it least
 reliably. Reading `creating branch integrate/x off origin/megastructure` and
 catching a mistake in it requires already knowing whose base branch
 `megastructure` is, which is exactly what the agent that got this wrong did not
@@ -596,16 +596,16 @@ index, which is the one thing `close` exists to stop. `hint` in
 ### A window named after another repository
 
 A session is one per repository, so the window list is where a person checks
-which repository they are looking at. A window called `cibo` sitting in another
-repository's session tells the only reader it will ever have that cibo's work
-is here. Nothing misbehaves — treewright targets sessions by `=name` and
-windows by id, never by display name — so this is a warning rather than a
-refusal, on the same argument `warnIfAgentWorking` is a warning: the caller may
-have meant it, and a refusal would need a `--force`, which is a flag people
-learn to pass by reflex. The repository's own name is exempt, a window named
-after the repository it sits in misleading nobody. `new` and `move` both check,
-before anything is created, because a window name is worth changing while
-changing it is still free.
+which repository they are looking at. A window called `storefront` sitting in
+another repository's session tells the only reader it will ever have that
+storefront's work is here. Nothing misbehaves — treewright targets sessions by
+`=name` and windows by id, never by display name — so this is a warning rather
+than a refusal, on the same argument `warnIfAgentWorking` is a warning: the
+caller may have meant it, and a refusal would need a `--force`, which is a flag
+people learn to pass by reflex. The repository's own name is exempt, a window
+named after the repository it sits in misleading nobody. `new` and `move` both
+check, before anything is created, because a window name is worth changing
+while changing it is still free.
 
 ## Naming a worktree
 
@@ -1819,7 +1819,7 @@ reviewing a pull request, set out to close its own window. It ran
 `tmux display-message -p '#{session_name}:#{window_index} #{window_name}'` with no
 `-t "$TMUX_PANE"`, which answers about the window the attached client is showing
 rather than the agent's own; concluded from where it stood that it was the base
-window; and ran `close --repo joy101 base`, described as closing "this base
+window; and ran `close --repo <repo> base`, described as closing "this base
 checkout's tmux window". treewright closed the base window, as documented, under
 the operator who was working in it.
 

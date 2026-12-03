@@ -27,7 +27,7 @@ import (
 // touched — from "the eng-1 worktree here" to "the eng-1 worktree over there",
 // which is a deletion. A flag cannot be confused with a prefix, a slug or a
 // window name, and it leaves the prefix mechanism working on the slug:
-// `tw new --repo cibo bug/eng-1` still branches bug/eng-1 in cibo.
+// `tw new --repo storefront bug/eng-1` still branches bug/eng-1 in storefront.
 //
 // See "Naming the repository a command acts on" in docs/design-notes.md.
 
@@ -156,9 +156,9 @@ func arrivalFor(cfg *config.Config, named string) arrival {
 // Nothing breaks: treewright targets sessions by =name and windows by id, so a
 // name collision is never a correctness problem. What it costs is the reading
 // of the window list, which is the one place a person checks which repository
-// they are looking at — a session is per-repository, so a window called "cibo"
-// sitting in another repository's session says, to the only person who will
-// ever read it, that cibo's work is here. That is what happened.
+// they are looking at — a session is per-repository, so a window called
+// "storefront" sitting in another repository's session says, to the only person
+// who will ever read it, that storefront's work is here. That is what happened.
 //
 // A warning rather than a refusal, on warnIfAgentWorking's argument: the caller
 // may have meant it, a refusal would need a --force to get past, and a --force

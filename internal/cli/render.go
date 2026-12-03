@@ -628,8 +628,8 @@ func slugsOf(worktrees []git.Worktree) []string {
 //
 // An exact slug always wins. Failing that an unambiguous prefix is accepted,
 // because a slug carries both a ticket key and a description —
-// "eng-1646-app-landing-page-redesign" — while people refer to that work as
-// "eng-1646". The expansion is reported rather than applied silently, since the
+// "eng-2351-checkout-summary-redesign" — while people refer to that work as
+// "eng-2351". The expansion is reported rather than applied silently, since the
 // caller may be about to delete what it resolved to.
 //
 // An ambiguous prefix is an error listing the candidates: guessing among them
