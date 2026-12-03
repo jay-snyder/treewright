@@ -48,6 +48,8 @@ const (
 	outcomeFile = "outcome"
 	doneFile    = "done"
 	outputFile  = "output"
+	windowFile  = "window"
+	agentFile   = "agent"
 )
 
 // HistoryKeep is how many entries the history holds. Older ones are deleted
@@ -128,6 +130,16 @@ type Entry struct {
 	Outcome Outcome
 	Done    time.Time
 
+	// Window and Agent are who is waiting on the entry: the window it was
+	// asked from, by the id and the agent name core read off it, which the
+	// caller of Add hands over without this package knowing what either is.
+	// Both are empty for an entry asked from anywhere else, and for one put
+	// back from the history, whose asker has already heard it was dismissed.
+	// Unlike From, which --from can change and the list shows, these are never
+	// shown: they are how core knows which window's hold an entry keeps up.
+	Window string
+	Agent  string
+
 	path string // the directory it was read from
 }
 
@@ -140,6 +152,8 @@ type Request struct {
 	From    string
 	Why     string
 	Dir     string
+	Window  string // see Entry.Window
+	Agent   string
 }
 
 // ErrNoEntry is an ID the queue has never held, or one the history has since
@@ -186,6 +200,13 @@ func (s Store) Add(r Request, now func() time.Time) (string, error) {
 		{whyFile, r.Why + "\n"},
 		{cwdFile, r.Dir + "\n"},
 		{addedFile, stamp(now())},
+	}
+	// Written only when there is a window, so an entry asked from outside one
+	// looks exactly as every entry did before windows were recorded.
+	if r.Window != "" {
+		files = append(files,
+			struct{ name, body string }{windowFile, r.Window + "\n"},
+			struct{ name, body string }{agentFile, r.Agent + "\n"})
 	}
 	for _, f := range files {
 		if err := os.WriteFile(filepath.Join(stage, f.name), []byte(f.body), 0o600); err != nil {
@@ -318,14 +339,18 @@ func (s Store) Retire(id string, how Outcome, now time.Time) error {
 }
 
 // Restore puts an entry from the history back on the list, as it was before
-// it left: its last failure and its output go with it, its outcome does not.
+// it left: its last failure and its output go with it, its outcome does not,
+// and neither does the window it was asked from. Whoever asked has been told
+// it left — a wait on it returned — and has moved on, so the entry is the
+// person's now, and it keeps no window's hold up.
 func (s Store) Restore(id string) error {
 	path, ok := s.historyPath(id)
 	if !ValidID(id) || !ok {
 		return ErrNoEntry
 	}
-	_ = os.Remove(filepath.Join(path, outcomeFile))
-	_ = os.Remove(filepath.Join(path, doneFile))
+	for _, name := range []string{outcomeFile, doneFile, windowFile, agentFile} {
+		_ = os.Remove(filepath.Join(path, name))
+	}
 	if err := os.Rename(path, filepath.Join(s.Dir, pendingDir, id)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return ErrNoEntry
@@ -448,6 +473,8 @@ func readEntry(path string) (Entry, bool) {
 		Added:   parseStamp(read(addedFile)),
 		Outcome: Outcome(strings.TrimSpace(read(outcomeFile))),
 		Done:    parseStamp(read(doneFile)),
+		Window:  strings.TrimSuffix(read(windowFile), "\n"),
+		Agent:   strings.TrimSuffix(read(agentFile), "\n"),
 		path:    path,
 	}
 	if when, status, found := strings.Cut(strings.TrimSpace(read(lastFile)), " "); found {

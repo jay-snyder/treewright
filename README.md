@@ -402,6 +402,10 @@ ask for your password. Nothing runs any other way. If a command hangs, Ctrl+C
 twice stops it, and it stays on the list. `d` dismisses an entry, and the agent
 that asked hears either way.
 
+While something an agent queued is still on the list, its window reads
+`waiting` and gets the `!`, even after the agent has finished its turn: it's
+waiting on you. The `!` comes off as you run or dismiss what it queued.
+
 To get the list on a key, add the key to your `tmux-init` line:
 
 ```tmux

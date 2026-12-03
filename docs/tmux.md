@@ -160,9 +160,10 @@ options:
 | `@treewright_slug` | The worktree. Unset on the base window and on a scratch window, which are not worktrees. |
 | `@treewright_branch` | The branch that worktree is on. |
 | `@treewright_scratch` | The name a scratch window was opened under. Unset on every other window. |
-| `@treewright_agent_state` | What the agent in it last signaled. Written by `signal`, not at creation — see "Agent state" in [`agents.md`](agents.md). |
+| `@treewright_agent_state` | The state the window shows: what the agent in it last signaled, except a `done` reads `waiting` while the window is held. Written by `signal`, not at creation — see "Agent state" in [`agents.md`](agents.md). |
 | `@treewright_agent_name` | The name the agent in it was launched under, which messaging of the agent's own reaches it at. Unset when the command gave it none, and taken off by the held-open wrapper with the state — see "Agents reaching each other" in [`agents.md`](agents.md). |
 | `@treewright_yielded` | Set while the agent in it has run `tw yield`: closing it from the base window would lose nothing. Taken back by `signal working`, `signal clear` and the held-open wrapper — see "Yielding a window" in [`agents.md`](agents.md). |
+| `@treewright_agent_hold` | Set while the agent in it has a command queued for you with `tw cmdq add`, to a line saying so. Lifted when nothing it queued is left on the list, and by `signal clear` and the held-open wrapper — see "The asking agent's window shows it waiting" in [`plugins.md`](plugins.md). |
 
 Of these, the worktree is what *identifies* a window. A pane's
 directory moves with every `cd`, and two windows can stand in one directory at

@@ -2,6 +2,7 @@ package cmdq
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,5 +310,44 @@ func TestDirHonorsXDGStateHome(t *testing.T) {
 	t.Setenv("HOME", "/home/someone")
 	if got := Dir(); !strings.HasSuffix(got, "/.local/state/treewright/cmdq") {
 		t.Errorf("Dir() = %q, want it under ~/.local/state", got)
+	}
+}
+
+// TestAnEntryKeepsTheWindowItWasAskedFromUntilItIsPutBack: the window and the
+// agent name core handed over at add are read back as they were written, and
+// an entry asked from no window writes neither. Putting an entry back from the
+// history forgets both — whoever asked has already been told it left — while
+// keeping everything else it went with.
+func TestAnEntryKeepsTheWindowItWasAskedFromUntilItIsPutBack(t *testing.T) {
+	s := newStore(t)
+	id, err := s.Add(Request{
+		Command: "true", From: "storefront-eng-2318", Why: "x", Dir: t.TempDir(),
+		Window: "@4", Agent: "storefront-eng-2318",
+	}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Find(id); e.Window != "@4" || e.Agent != "storefront-eng-2318" {
+		t.Errorf("read back window %q, agent %q, want @4 and the agent's name", e.Window, e.Agent)
+	}
+	plain := queue(t, s, "true")
+	for _, name := range []string{windowFile, agentFile} {
+		if _, err := os.Stat(filepath.Join(s.Dir, pendingDir, plain, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("an entry asked from no window has a %s file (%v)", name, err)
+		}
+	}
+
+	if err := s.Retire(id, Dismissed, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Find(id); e.Window != "@4" {
+		t.Errorf("in the history the entry names window %q, want it kept as it left", e.Window)
+	}
+	if err := s.Restore(id); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := s.Find(id)
+	if e.InHistory() || e.Window != "" || e.Agent != "" || e.From != "storefront-eng-2318" {
+		t.Errorf("put back, the entry is %+v, want it waiting, still from its asker, and naming no window", e)
 	}
 }

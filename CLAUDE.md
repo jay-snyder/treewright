@@ -209,7 +209,7 @@ and without the step a Mac gets a binary that exits 137 and prints nothing. See
 | `internal/cli/version.go` | What `version` reports: the ldflags stamp, else the build info — and `--check`. |
 | `internal/config` | TOML loading, defaults, and which config applies. |
 | `internal/feature` | The optional behaviors' vocabulary: name, moment, summary, and the prose a generated config explains them with. |
-| `internal/cli/cmdq.go` | `cmdq`, the second plugin: `add` and the guard's question it asks of a queued command, who is asking (the agent's name off its window), `wait`, `status`, `drop`, `list`, `history`, the key that opens the list, the popup's size, its `doctor` section and the briefing `session-start` gives an agent. |
+| `internal/cli/cmdq.go` | `cmdq`, the second plugin: `add` and the guard's question it asks of a queued command, who is asking (the agent's name off its window), the hold that shows that agent waiting and `settleHolds`, which keeps every hold in step with the queue, `wait`, `status`, `drop`, `list`, `history`, the key that opens the list, the popup's size, its `doctor` section and the briefing `session-start` gives an agent. |
 | `internal/plugin/reviews` | What the `reviews` plugin knows that is not about treewright: the one GraphQL query through `gh`, the cache and its lock, the record that spaces refreshes and how long each waits, a remote URL's `owner/name`, ages, and the pill's tmux format. |
 | `internal/plugin/cmdq` | What the `cmdq` plugin knows that is not about treewright: the queue and its atomic adds, the stand-ins for hidden characters, the pseudo-terminal a command runs under (a short file per platform), and the list — its layout and view as plain functions, and the screen that reads keys and runs what Enter picks. |
 | `internal/refname` | git's branch-name rules, restated for slugs and prefixes. |
@@ -648,13 +648,22 @@ running in — `tmux.CallersWindow`, when treewright opened that window for this
 repository —
 and only otherwise the window of the checkout it stands in, because a scratch
 agent stands in the base checkout and asked by directory it would stamp the base
-window. The state it writes lives on the window option `@treewright_agent_state`,
-never on disk — the agent is the window's command, so agent death is state death
-— and the `!` waiting marker is display only: `tmux.Windows` strips it at parse,
-so `Window.Name` is always the clean name. `working` and `clear` also take back
-the window's yield: a new prompt is new work, and the yield answered for the old.
+window. What it writes lives on the window, never on disk — the agent is the
+window's command, so agent death is state death — as two options: the verb as
+sent, in `@treewright_agent_signaled` (bookkeeping), and the state the window
+shows, in `@treewright_agent_state`, which is what every reader reads. They
+differ in one case: a `done` reads `waiting` while `@treewright_agent_hold` is
+set, the agent's own `cmdq add` having queued something for its person.
+**The shown state and the marker are worked out by tmux, in the invocation that
+made the change** (`tmux.Signal`, `Hold`, `Release`, all ending in `show`),
+never from a read in Go: a release from the cmdq popup and the agent's own hook
+can land together, and a state worked out from a read lets the older answer
+win. The `!` waiting marker follows the shown state and is display only:
+`tmux.Windows` strips it at parse, so `Window.Name` is always the clean name.
+`working` and `clear` also take back the window's yield: a new prompt is new
+work, and the yield answered for the old. `clear` lifts the hold as well.
 The held-open wrapper is the one place a window outlives its agent, and it clears
-all three itself. See "Agent state" in `docs/agents.md`.
+all of it itself, in one chained tmux call. See "Agent state" in `docs/agents.md`.
 
 **`guard` is `signal`'s discipline with a sharper reason, and it is the one
 command that never returns a usage error.** It reads a PreToolUse payload on
@@ -802,7 +811,12 @@ once that directory exists. **Only Enter in cmdq's list runs a queued command**,
 and **what runs is the string the list drew**, read once; everything somebody
 else wrote is shown through `cmdq.Visible`, never written raw. `cmdq add` asks
 the guard's question of the command it queues (`reachesFrom`, starting where the
-command will run), or cmdq is the way around the guard. **Which repository a pane is in is resolved exactly**
+command will run), or cmdq is the way around the guard. **A plugin may change
+what core shows, through core, and core still never reads the plugin**: `cmdq
+add` holds the window it runs in (`tmux.Hold`), and every cmdq path an entry
+leaves the list by — the list, `drop`, `wait` returning — settles every hold on
+the server against the queue (`settleHolds`), lifting and recounting and never
+making one, while `signal` reads only the window's own options. **Which repository a pane is in is resolved exactly**
 (`configAt`), never through `resolveConfig`'s single-config fallback, which would
 draw one repository's pill from every directory on the machine. See
 `docs/plugins.md`.

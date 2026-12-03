@@ -611,6 +611,15 @@ type Screen struct {
 	Every time.Duration // how often the queue is read again
 	Now   func() time.Time
 
+	// Changed is called as the list opens, and again each time the list has
+	// changed the queue: run, dismissed or put back an entry. It is how core
+	// keeps what it shows about the queue elsewhere — a window held while its
+	// agent waits on a command — in step with the queue, without this package
+	// knowing what that is. Called as the change is made rather than when the
+	// list closes, so the person sees the window let go as they act. Nil is
+	// nothing to keep in step.
+	Changed func()
+
 	// run runs an entry, and is Run.Do outside the tests.
 	run func(Run) (Result, error)
 }
@@ -648,6 +657,10 @@ func (s Screen) Show() error {
 
 	ticker := time.NewTicker(s.Every)
 	defer ticker.Stop()
+	// Once as the list opens, which repairs whatever a list that could not
+	// keep in step left behind: one from an older treewright, or one that
+	// ended before it could.
+	s.changed()
 	v := view{mode: waitingList, moved: byPick}
 	for {
 		entries, err := s.read(v.mode)
@@ -670,11 +683,20 @@ func (s Screen) Show() error {
 			v.leftHere, v.moved = true, byPick
 		case dismissIt:
 			_ = s.Store.Retire(v.shown[v.sel].ID, Dismissed, s.Now())
+			s.changed()
 			v.leftHere, v.moved = true, byPick
 		case restoreIt:
 			_ = s.Store.Restore(v.shown[v.sel].ID)
+			s.changed()
 			v.leftHere, v.moved = true, byPick
 		}
+	}
+}
+
+// changed tells core the queue has changed, when core asked to be told.
+func (s Screen) changed() {
+	if s.Changed != nil {
+		s.Changed()
 	}
 }
 
@@ -779,6 +801,9 @@ func (s Screen) runEntry(e Entry) bool {
 		_ = s.Store.RecordFailure(e.ID, result.Status, s.Now())
 		fmt.Fprintf(s.Out, "%s · it stays on the list\r\n", ui.Red.Apply(fmt.Sprintf("exit %d", result.Status), s.Color))
 	}
+	// Before the prompt rather than after it: an entry that ran has left the
+	// list now, and the person may close the list from the prompt.
+	s.changed()
 	if s.closing() {
 		return false
 	}

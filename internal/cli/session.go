@@ -307,18 +307,20 @@ func runStep(command string) string {
 // a sharper reason: a yield is the agent answering for what is in the window,
 // and a window holding a dead agent's output is one nobody has answered for —
 // closing it from the base window is exactly what that output must not be lost
-// to. All four are cleared best-effort, straight through tmux rather than
-// through `treewright signal`, so the script stays runnable when the binary
-// that wrote it has since moved off PATH. Inside the pane, $TMUX names the
-// right server —
+// to. A hold goes as well, and the verb recorded beside the state: a dead agent
+// is waiting on nobody's command, and a verb left behind would come back as the
+// window's state when the queue let go of it. The entry itself stays on the
+// list, where the person can still run or dismiss it.
+//
+// All of it is cleared best-effort, straight through tmux rather than through
+// `treewright signal`, so the script stays runnable when the binary that wrote
+// it has since moved off PATH. Inside the pane, $TMUX names the right server —
 // including under TREEWRIGHT_TMUX_LABEL — and $TMUX_PANE targets the pane's own
 // window, which display-message untargeted would not.
 func heldOpenTail() string {
 	return `if [ "$tw_status" -eq 0 ] || [ "$tw_status" -gt 128 ]; then exit "$tw_status"; fi` + "\n" +
 		`if [ -n "$TMUX_PANE" ]; then` + "\n" +
-		`  tmux set-window-option -q -u -t "$TMUX_PANE" ` + tmux.AgentStateOption + " 2>/dev/null || true\n" +
-		`  tmux set-window-option -q -u -t "$TMUX_PANE" ` + tmux.AgentNameOption + " 2>/dev/null || true\n" +
-		`  tmux set-window-option -q -u -t "$TMUX_PANE" ` + tmux.YieldedOption + " 2>/dev/null || true\n" +
+		heldOpenUnsets() +
 		`  tw_name=$(tmux display-message -p -t "$TMUX_PANE" '#{window_name}' 2>/dev/null) || tw_name=''` + "\n" +
 		`  case "$tw_name" in ` + shellinit.Quote(tmux.WaitingMarker) + `*) tmux rename-window -t "$TMUX_PANE" "${tw_name#?}" 2>/dev/null || true ;; esac` + "\n" +
 		"fi\n" +
@@ -326,6 +328,29 @@ func heldOpenTail() string {
 		"printf '" + heldOpenNotice + "\\n'\n" +
 		"read -r tw_done\n" +
 		`exit "$tw_status"` + "\n"
+}
+
+// heldOpenUnsets is the wrapper's one tmux invocation that takes the dead
+// agent's options off its window, each unset chained to the next with an
+// escaped semicolon, which reaches tmux as the separator between commands in
+// every shell the script may run under.
+//
+// One invocation, in tmux's short spelling — setw is set-window-option, -qu
+// its -q and -u — because every byte here is spent in every window's script,
+// against tmux's command-length budget (see tmux.MaxCommandLength). Five
+// options cost that way about what three did at a line each. -q makes an
+// option that is not there a success, which matters more chained than alone,
+// since tmux abandons the rest of a command list at its first failure.
+func heldOpenUnsets() string {
+	options := []string{
+		tmux.AgentStateOption, tmux.AgentSignaledOption, tmux.AgentHoldOption,
+		tmux.AgentNameOption, tmux.YieldedOption,
+	}
+	unsets := make([]string, len(options))
+	for i, option := range options {
+		unsets[i] = `setw -qu -t "$TMUX_PANE" ` + option
+	}
+	return "  tmux " + strings.Join(unsets, ` \; `) + " 2>/dev/null || true\n"
 }
 
 // neverGotGoing is how long a command may run and still be read as one that
