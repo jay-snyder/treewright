@@ -512,7 +512,7 @@ func TestSessionStartTellsAnAgentAboutTheQueue(t *testing.T) {
 	}
 	f.setConfig("main_dir = '" + f.MainDir + "'\nfeatures = ['cmdq']\n")
 	out := f.exec("session-start").stdout
-	for _, want := range []string{"sudo", "treewright cmdq add --why", "<<'EOF'", "treewright cmdq wait <ID>", "in the\nbackground", `"treewright cmdq" at a prompt`} {
+	for _, want := range []string{"sudo", "treewright cmdq add --why", "<<'EOF'", "treewright cmdq wait <ID>", "in the\nbackground", `"treewright cmdq" at a prompt`, "your window shows waiting"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("session-start is missing %q:\n%s", want, out)
 		}

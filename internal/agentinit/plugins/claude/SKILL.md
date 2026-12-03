@@ -80,7 +80,11 @@ One JSON object per checkout, and one per scratch window:
   rather than work to clean up.
 - `agent_state`: what the agent in that window last reported —
   `working`, `waiting` (blocked on a person), or `done`.
-  Empty when nothing has signaled.
+  Empty when nothing has signaled. A turn that ended with a command queued
+  for the person reads `waiting` rather than `done`, with `agent_hold` set.
+- `agent_hold`: set while that window's agent has a command queued for the
+  person with `treewright cmdq add`, and empty otherwise. Its `waiting` is
+  answered from the queue's list rather than at its window.
 - `agent_name`: the name the agent in that window answers to, which is what
   `SendMessage` takes — see Continue or hand work onward. Read it here rather
   than building it: it is empty wherever the agent has none, which is the
@@ -377,13 +381,13 @@ and `send` where its `agent_name` is empty:
     treewright send --repo cibo eng-142 "your window is about to be closed: if nothing in it would be lost, run treewright yield"
 
 Then wait for its reply or the idle notice — with `send`, for its row's
-`agent_state` to read `done` — and read `window_yielded` in
-`treewright ls --json`. True means its window can be closed
-on a yes. False means it said no or could not answer — a window held open on a
-dead agent's output, a shell, an agent stuck `waiting` on a person — and the
-window stays for the person to close from outside treewright's windows; say so
-in the question. A refusal is the answer rather than an obstacle: there is no
-flag past it, and no other spelling of the close to try.
+`agent_state` to read `done`, or `waiting` with `agent_hold` set — and read
+`window_yielded` in `treewright ls --json`. True means its window can be
+closed on a yes. False means it said no or could not answer — a window held
+open on a dead agent's output, a shell, an agent stuck `waiting` on a person —
+and the window stays for the person to close from outside treewright's windows;
+say so in the question. A refusal is the answer rather than an obstacle: there
+is no flag past it, and no other spelling of the close to try.
 
 **When you are the agent asked to yield**, run `treewright yield` only if
 nothing you are doing would be lost: no work in flight, nothing uncommitted you

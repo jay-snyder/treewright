@@ -427,10 +427,12 @@ type worktreeJSON struct {
 	// answer. False when no window is open.
 	WindowYielded bool `json:"window_yielded"`
 
-	// AgentState is what the agent in the window last said it was doing, via
-	// `signal`: working, waiting, or done. Empty like the window fields when no
-	// window is open — and when one is open but nothing has ever signaled, since
-	// an option never set is not an answer.
+	// AgentState is the state the window shows its agent in, from what that
+	// agent last said via `signal`: working, waiting, or done — except that a
+	// done reads waiting while AgentHold is set, the agent having ended its turn
+	// blocked on the person. Empty like the window fields when no window is
+	// open — and when one is open but nothing has ever signaled, since an
+	// option never set is not an answer.
 	AgentState string `json:"agent_state"`
 
 	// AgentName is the name the agent in the window answers to — the address
@@ -447,6 +449,13 @@ type worktreeJSON struct {
 	// first window it does not describe — which is every window opened before
 	// the scheme, for as long as it stays open.
 	AgentName string `json:"agent_name"`
+
+	// AgentHold is set while the agent in the window has a command queued for
+	// the person with `cmdq add`, to a line saying so, and empty otherwise. It
+	// is what tells a reader that a waiting is the queue's to answer rather
+	// than the window's: the person is owed a look at the list, not at the
+	// agent. That it is set is the promise; the line is prose.
+	AgentHold string `json:"agent_hold"`
 }
 
 // worktreesJSON renders the listing. current is the window the caller is
@@ -475,6 +484,7 @@ func worktreesJSON(rows []row, current string) []worktreeJSON {
 			WindowSession: w.Session,
 			AgentState:    w.State,
 			AgentName:     w.Agent,
+			AgentHold:     w.Hold,
 			// The empty id has to be excluded explicitly: outside tmux current
 			// is empty too, and every row with no window open would otherwise
 			// come back as the caller's own.

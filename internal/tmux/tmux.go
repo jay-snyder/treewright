@@ -153,6 +153,12 @@ type Window struct {
 	// for, and like State it lives on the window, so an agent that dies takes
 	// its answer with it.
 	Yielded bool
+
+	// Hold is the line a hold on this window gives a person — "a command queued
+	// for you" — and empty while nothing holds it. A hold is the agent in it
+	// having queued a command for its person; while one stands, a `done` from
+	// that agent shows as `waiting`. See AgentHoldOption.
+	Hold string
 }
 
 // Available reports whether tmux is installed. Every operation here needs it, and
@@ -246,27 +252,28 @@ func ServerRunning() bool {
 // The user options treewright records on every window it opens. Windows treewright did
 // not open have none, and read as empty.
 //
-// Six are read back, and they ride in paneFormat below: the worktree and the
+// Seven are read back, and they ride in paneFormat below: the worktree and the
 // scratch name, which between them are what identifies a window; the repository,
-// which scopes a scratch name; the agent state, which is what the agent running
-// in it last said it was doing; the agent's name, which is how another agent
-// reaches it without typing at its pane; and the yield, which is that agent
-// saying the window may be closed from elsewhere. The rest are written for the
-// user's own tmux.conf, where "#{@treewright_slug}" in a status line costs
-// nothing to render and the alternative is a shell-out to git on every status
-// interval.
+// which scopes a scratch name; the agent state, which is what the window shows
+// its agent doing; the agent's name, which is how another agent reaches it
+// without typing at its pane; the yield, which is that agent saying the window
+// may be closed from elsewhere; and the hold, which is that agent having queued
+// a command for its person. The rest are written for the user's own tmux.conf,
+// where "#{@treewright_slug}" in a status line costs nothing to render and the
+// alternative is a shell-out to git on every status interval.
 //
 // The agent state lives on the window rather than in a file because a treewright
 // window runs the agent as the window's own command: the agent dying is the
 // window closing is the option evaporating, so a crashed agent can never leave a
 // stale "working" behind and there is nothing to garbage-collect. It is written
-// by `treewright signal`, which the agent's own hooks run. The yield lives
-// there for the same reason, and is written by `treewright yield`, which only
-// the agent runs.
-// AgentStateOption, AgentNameOption, YieldedOption and WaitingMarker are
-// exported for the one consumer outside this package: the held-open wrapper in
-// internal/cli, which clears all four from shell when a window outlives the
-// agent that was signaling in it.
+// by `treewright signal`, which the agent's own hooks run. The yield and the hold
+// live there for the same reason, and are written by commands only the agent
+// runs: `treewright yield`, and `treewright cmdq add`.
+//
+// AgentStateOption, AgentNameOption, YieldedOption, AgentHoldOption,
+// AgentSignaledOption and WaitingMarker are exported for the one consumer
+// outside this package: the held-open wrapper in internal/cli, which clears all
+// of them from shell when a window outlives the agent that was signaling in it.
 const (
 	worktreeOption = "@treewright_worktree"
 	repoOption     = "@treewright_repo"
@@ -274,8 +281,24 @@ const (
 	branchOption   = "@treewright_branch"
 	scratchOption  = "@treewright_scratch"
 
-	// AgentStateOption holds what the agent in a window last signaled.
+	// AgentStateOption holds the state a window shows: what the agent in it
+	// last signaled, except that a `done` reads `waiting` while the window is
+	// held. Every reader reads this one, so a status line, the AGENT column,
+	// `ls --json` and the waiting marker agree. See shownState.
 	AgentStateOption = "@treewright_agent_state"
+
+	// AgentSignaledOption holds the verb the agent in a window last sent,
+	// unchanged, beside the state the window shows. It is bookkeeping, promised
+	// to nobody: what it is for is putting that verb back when a hold is lifted,
+	// so that an agent's own `waiting` outlives the hold and only the `done` the
+	// hold translated goes back to being `done`.
+	AgentSignaledOption = "@treewright_agent_signaled"
+
+	// AgentHoldOption is set while the agent in a window has a command queued
+	// for its person, to a line saying so. Made by the agent's own `cmdq add`
+	// and lifted when nothing it queued is left on the list. Public, for a
+	// status line: that it is set is the promise, and the line is prose.
+	AgentHoldOption = "@treewright_agent_hold"
 
 	// AgentNameOption holds the name the agent in a window was launched under.
 	// Written once, when the window is opened, and never by the agent — the
@@ -296,8 +319,8 @@ const (
 
 // paneFormat lists a pane as window name, window id, session, the repository
 // and worktree its window was opened for, its scratch name, the agent state,
-// the agent name and the yield recorded on it, how many windows its session
-// holds, then path.
+// the agent name, the yield and the hold recorded on it, how many windows its
+// session holds, then path.
 //
 // The fields are tab-separated, and exactly two of them are free text tmux
 // cannot be told to escape: the window name, which rename-window lets a user
@@ -305,8 +328,9 @@ const (
 // the listing, one at each end, and between them sit only fields that cannot
 // hold a tab: the id and the count are tmux's own spellings of a number, the
 // state is a word from signal's closed vocabulary, the yield is a fixed value
-// or nothing, and the four stamps are values stamp declines to write when they
-// hold a tab. A fixed left-to-right
+// or nothing, the hold is a line Hold declines to write with a tab in it, and
+// the four stamps are values stamp declines to write when they hold a tab. A
+// fixed left-to-right
 // split used to put the name in the middle, where one tab shifted the worktree,
 // the state and the path each a field over; splitPaneLine now anchors on the
 // shape of the fixed fields instead, so a tab at either end stays in the field
@@ -316,12 +340,12 @@ const (
 // gathered once for a whole table. See Window.SessionWindows.
 const paneFormat = "#{window_name}\t#{window_id}\t#{session_name}\t#{" + repoOption + "}\t#{" + worktreeOption + "}\t#{" +
 	scratchOption + "}\t#{" + AgentStateOption + "}\t#{" + AgentNameOption + "}\t#{" + YieldedOption +
-	"}\t#{session_windows}\t#{pane_current_path}"
+	"}\t#{" + AgentHoldOption + "}\t#{session_windows}\t#{pane_current_path}"
 
 // fixedFields is how many fields paneFormat puts between the window name and
 // the path, the window id first and the window count last. splitPaneLine
 // anchors on those two, so the count is this many fields less one after the id.
-const fixedFields = 9
+const fixedFields = 10
 
 // Windows maps each pane's working directory to the window holding it, across
 // every session on the server. It is what stops `resume` from opening a second
@@ -511,6 +535,7 @@ func splitPaneLine(line string) (w Window, path string, ok bool) {
 			State:          fields[idx+5],
 			Agent:          fields[idx+6],
 			Yielded:        fields[idx+7] != "",
+			Hold:           fields[idx+8],
 			SessionWindows: windows,
 		}, strings.Join(fields[idx+fixedFields:], "\t"), true
 	}
@@ -654,49 +679,175 @@ func (w Window) beats(held Window, dir, prefer string) bool {
 	return olderWindow(w.ID, held.ID)
 }
 
-// SetAgentState records what the agent in a window says it is doing, or clears
-// the record when state is empty.
+// Signal records the verb the agent in a window sent, and shows the state that
+// follows from it. An empty verb is the agent leaving, which takes the verb, the
+// state and the hold off together: nobody is left in the window to be doing
+// anything, or to be waiting on a queued command.
 //
-// Cleared means unset rather than written as "": an option that was never set is
-// the honest record for a window nothing is signaling about, and it is also what
-// keeps the base case — no agent anywhere — indistinguishable from a fresh
-// window, which is what it is. -q on the unset, because unsetting an option that
-// is not there is the caller saying "make it so", not a mistake to report.
-func SetAgentState(id, state string) error {
-	if state == "" {
-		_, err := run("set-window-option", "-q", "-u", "-t", id, AgentStateOption)
-		return err
+// It is one tmux invocation, the recording and the showing both, for the reason
+// show gives.
+func Signal(w Window, verb string) error {
+	if verb == "" {
+		return runAll(append([][]string{
+			unset(w.ID, AgentSignaledOption),
+			unset(w.ID, AgentHoldOption),
+			unset(w.ID, AgentStateOption),
+		}, show(w)...)...)
 	}
-	_, err := run("set-window-option", "-t", id, AgentStateOption, state)
+	return runAll(append([][]string{setOption(w.ID, AgentSignaledOption, verb)}, show(w)...)...)
+}
+
+// Hold puts a hold on a window, with the line it gives a person, and shows
+// what follows: a `done` already recorded there reads `waiting` from now on.
+// Called again on a held window, it changes the line — the count in it — and
+// nothing else.
+//
+// The line rides in the pane listing, so a tab is refused for the reason stamp
+// refuses one.
+func Hold(w Window, line string) error {
+	if line == "" || strings.ContainsRune(line, '\t') {
+		return fmt.Errorf("a hold needs a line without a tab in it, not %q", line)
+	}
+	return runAll(append([][]string{setOption(w.ID, AgentHoldOption, line)}, show(w)...)...)
+}
+
+// Release lifts a window's hold, and shows what follows: the verb its agent
+// last sent, as it sent it.
+func Release(w Window) error {
+	return runAll(append([][]string{unset(w.ID, AgentHoldOption)}, show(w)...)...)
+}
+
+// Held lists every window on the server that carries a hold, once each
+// whatever number of panes it has. It is what a release starts from: the
+// windows that have a hold to lift, rather than the windows an entry names,
+// which may since have closed or been reused.
+func Held() []Window {
+	out, err := listPanes()
+	if err != nil {
+		return nil
+	}
+	return parseHeld(out)
+}
+
+// parseHeld is Held without the server, so it can be tested without one.
+func parseHeld(out string) []Window {
+	var held []Window
+	seen := make(map[string]bool)
+	for line := range strings.SplitSeq(out, "\n") {
+		w, _, ok := splitPaneLine(line)
+		if !ok || w.Hold == "" || seen[w.ID] {
+			continue
+		}
+		seen[w.ID] = true
+		held = append(held, w)
+	}
+	return held
+}
+
+// The two words of signal's vocabulary that the shown state is worked out
+// with. internal/cli holds the vocabulary; these are the one translation a hold
+// makes, and the one state that marks a window's name.
+const (
+	doneState    = "done"
+	waitingState = "waiting"
+)
+
+// shownState is the state a window shows, as a format tmux works out from what
+// is on the window: the verb its agent last sent, except that `done` reads
+// `waiting` while the window is held.
+const shownState = "#{?#{==:#{" + AgentSignaledOption + "}," + doneState + "},#{?" + AgentHoldOption + "," +
+	waitingState + "," + doneState + "},#{" + AgentSignaledOption + "}}"
+
+// show is the end of every write to a window's agent state, signal's and a
+// hold's: the state the window shows, worked out again from what is on it, and
+// the marker put on or taken off its name to match.
+//
+// Both are worked out by tmux, inside the invocation that made the change,
+// rather than by the caller from what it read a moment before. Two writers reach
+// one window: the agent's hooks, through signal, and the person seeing to a
+// queued command, through a release from a popup at any moment. A release that
+// worked the state out from a read could see `done`, lose the race to a
+// `working` landing, and then write `done` over it. Worked out by tmux, each
+// invocation's answer comes from the options as they stand when it runs, so the
+// last one to run is right whatever order they arrived in. tmux runs one
+// client's commands through to the end before another's, and if-shell -F puts
+// the command it chooses straight after itself, so nothing lands between a
+// condition and its write.
+//
+// The state is worked out only where a verb has been recorded. A window whose
+// agent last signaled under a treewright from before verbs were kept keeps the
+// state that treewright left, which is truer than none. Its agent's next signal
+// records a verb.
+//
+// The marker goes only on a window treewright opened. The name of one the user
+// opened on a worktree's directory is theirs, however good the cause. The
+// marker is put on or taken off by renaming to the name with or without it:
+// Windows strips the marker as it parses, so the caller knows the name
+// underneath, and renaming a window to the name it already has is a no-op tmux
+// does not mind.
+func show(w Window) [][]string {
+	steps := [][]string{{
+		"if-shell", "-F", "-t", w.ID, "#{" + AgentSignaledOption + "}",
+		"set-window-option -F -t " + w.ID + " " + AgentStateOption + " " + commandQuote(shownState),
+	}}
+	if w.Stamped() {
+		steps = append(steps, []string{
+			"if-shell", "-F", "-t", w.ID, "#{==:#{" + AgentStateOption + "}," + waitingState + "}",
+			"rename-window -t " + w.ID + " " + commandQuote(WaitingMarker+w.Name),
+			"rename-window -t " + w.ID + " " + commandQuote(w.Name),
+		})
+	}
+	return steps
+}
+
+// commandQuote quotes a word for tmux's own command language, which is how
+// if-shell reads the commands it is handed. Inside single quotes tmux reads
+// every character as itself, as a POSIX shell does, and a quote of the word's
+// own is closed over, escaped and reopened the same way.
+func commandQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// setOption sets a user option on a window.
+func setOption(id, option, value string) []string {
+	return []string{"set-window-option", "-t", id, option, value}
+}
+
+// unset takes a user option off a window.
+//
+// Taken off means unset rather than written as "": an option that was never set
+// is the honest record for a window nothing is signaling about, and it is also
+// what keeps the base case — no agent anywhere — indistinguishable from a fresh
+// window, which is what it is. -q, because unsetting an option that is not there
+// is the caller saying "make it so", not a mistake to report.
+func unset(id, option string) []string {
+	return []string{"set-window-option", "-q", "-u", "-t", id, option}
+}
+
+// runAll runs commands as one tmux invocation, each separated from the next as
+// tmux separates them on its command line. tmux stops at the first that fails,
+// which here is a window that has closed since it was found: nothing after that
+// has anything to act on either.
+func runAll(commands ...[]string) error {
+	var args []string
+	for i, c := range commands {
+		if i > 0 {
+			args = append(args, ";")
+		}
+		args = append(args, c...)
+	}
+	_, err := run(args...)
 	return err
 }
 
 // SetYielded records that the agent in a window has yielded it, or takes the
-// yield back. Taken back means unset, for the reason SetAgentState gives.
+// yield back. Taken back means unset, for the reason unset gives.
 func SetYielded(id string, yielded bool) error {
 	if !yielded {
-		_, err := run("set-window-option", "-q", "-u", "-t", id, YieldedOption)
+		_, err := run(unset(id, YieldedOption)...)
 		return err
 	}
 	_, err := run("set-window-option", "-t", id, YieldedOption, "1")
-	return err
-}
-
-// SetWaitingMarker puts the attention marker on a window's name, or takes it
-// off. Renaming is unconditional in either direction: Windows strips the marker
-// as it parses, so whether the name on the server carries one right now is the
-// one thing the caller cannot know — and renaming a window to the name it
-// already has is a no-op tmux does not mind.
-//
-// Callers gate this on Window.Stamped. The name of a window treewright opened is
-// treewright's to decorate; the name of one the user opened on a worktree's
-// directory is not, however good the cause.
-func SetWaitingMarker(w Window, waiting bool) error {
-	name := w.Name
-	if waiting {
-		name = WaitingMarker + name
-	}
-	_, err := run("rename-window", "-t", w.ID, name)
 	return err
 }
 

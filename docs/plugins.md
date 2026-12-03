@@ -826,22 +826,208 @@ machine-read contract from the first release, since an agent's next step is
 built on them, and [`compatibility.md`](compatibility.md) lists them with the
 rest.
 
-### The asking agent's window keeps its own state
+### The asking agent's window shows it waiting
 
 An agent that queues a command and ends its turn is blocked on the person, and
-its window says otherwise: the agent's Stop hook signals `done`, "a result to
-look at", and the name gets no `!`. Reading `waiting` instead would need either
-`signal done` looking for a pending entry from that window — core consulting a
-plugin, which nothing does — or the plugin writing a state the agent's next hook
-overwrites a moment later.
+until now its window said otherwise: the agent's Stop hook signals `done`, "a
+result to look at", and the name gets no `!`. The person heard about the
+command only by reading that agent's last message. The release that shipped
+cmdq ruled out two ways to fix it, and both stay ruled out: `signal done`
+looking for a pending entry from that window, which is core consulting a
+plugin, and the plugin writing a state over the agent's, which the agent's next
+hook would overwrite a moment later.
 
-So this does neither, and the state stays the agent's. Its last message says
-what it queued and which key opens the list, so `done` still sends the person to
-the right place, without the `!`. The shape that would fix it belongs to
-`@treewright_agent_message`, which [`agents.md`](agents.md) reserves for "a short
-why": a window option core owns, that a plugin may write and `signal` reads, so
-the dependency runs from the plugin to core and never back. Designing it is a
-compatibility step of its own.
+What fixes it is a **hold**. The agent makes it about its own window, through
+the command it ran to queue, and core keeps it on the window beside the
+agent's state. While it lasts it changes one thing, which is what `done` reads
+as. The plugin makes and lifts it through core, so the dependency runs from the
+plugin to core and never back, and every tmux call is the tmux package's. Ten
+decisions, numbered so that each can be answered on its own:
+
+1. **`add` holds the window it was asked from, and no other.** The window is
+   found from the pane through `tmux.CallersWindow`, which is how `yield`
+   finds its own, so an agent can hold only the window it is running in. `add`
+   records two new fields in the entry: that window's id and the agent name
+   stamped on it. They sit beside `from`, which `--from` can change and these
+   cannot. It sets `@treewright_agent_hold` on the window to one line for a
+   person: "a command queued for you", or "3 commands queued for you". A
+   window treewright did not open, and an `add` run outside tmux, queue the
+   entry exactly as now and hold nothing, silently. That is `signal`'s
+   discipline: a plain terminal is out of scope, not broken.
+   - *Rejected: the key in the line* ("· prefix+Q"). A stored key outlives a
+     rebinding. Everyone who needs the key has it already: the person from the
+     agent's last message, and an agent from its own briefing.
+
+2. **A `done` under a hold reads `waiting`.** `@treewright_agent_state`
+   becomes the state the window *shows*. That is the verb the agent last sent,
+   except that `done` while the window is held is `waiting`, and so takes the
+   `!`. The marker's rule is unchanged: `waiting`, and only `waiting`, marks the
+   name. A status line reading `#{@treewright_agent_state}`, the AGENT column,
+   `agent_state` in `ls --json` and the `!` agree, because all of them read
+   that one option.
+   - *Rejected: leaving the option as the raw verb and working the hold in
+     where it is displayed.* The `!` would say one thing, and every status line
+     reading the option, plus `ls --json`, another. The base agent, which reads
+     the JSON, would see `done` on a window the person sees flagged.
+   - *Rejected: a fifth state, `queued`.* The vocabulary is closed for the
+     reason [`agents.md`](agents.md) gives, a new value is one every consumer
+     has to learn, and `waiting` already means "blocked on you", which is
+     exactly true.
+
+3. **What the agent said is kept beside what the window shows, so a release
+   puts back exactly that.** `signal` records the verb itself in
+   `@treewright_agent_signaled`. That is bookkeeping, and nothing promises it to
+   anyone. Lifting a hold shows the recorded verb again. For an agent that ended
+   its turn that is `done`. An agent's own `waiting` stays `waiting`, whether it
+   is a permission prompt in a later turn or claude's idle notice (`Notification`
+   reports both). `working` is never touched. The shown state is worked out from
+   the recorded verb and the hold by a single tmux command, which every writer
+   runs after changing either one: `signal` after recording a verb, `add` after
+   holding, and the release after lifting. tmux evaluates it from what is on
+   the server at that moment, not from what the writer read a moment before. So
+   a signal that lands between a release's read and its write cannot be
+   overwritten by an older answer.
+   - *Rejected: a flag meaning "this `waiting` is the hold's".* It costs the
+     same option, and it answers only the one question. The recorded verb also
+     covers the agent's own `waiting`.
+   - *Rejected: sharing `@treewright_agent_message`.* That name was reserved
+     for the agent's own hook to write a permission's "why" into, and the two
+     reasons last different lengths of time. The agent's lasts exactly as long
+     as its own `waiting`, and its next verb takes it off. The hold's lasts
+     across verbs, until the queue says otherwise. With both writing one
+     option, each erases the other: a permission prompt during a hold
+     overwrites the hold's line, and answering the permission takes off a hold
+     the person still owes. So the hold has a name of its own, and
+     `@treewright_agent_message` stays reserved for the agent.
+
+4. **Each verb, under a hold.**
+   - `working` shows `working`. The person has just handed the agent something,
+     so they have been to the window, and the agent is busy. The hold stays,
+     so the next `done` reads `waiting` again, because the command is still
+     owed.
+   - `waiting` shows `waiting`. It is the agent's own, and survives a release.
+   - `done` shows `waiting`.
+   - `clear` lifts the hold and drops the recorded verb. Either the agent has
+     quit, or `/clear` has started a conversation that knows nothing of the
+     entry, and in both cases nobody in the window is waiting on it. The entry
+     stays on the list, where the person can still run or dismiss it.
+   - The held-open wrapper takes off the hold and the recorded verb along with
+     the four options it already clears, because a dead agent waits for
+     nothing. Each extra unset in the wrapper costs bytes from every window's
+     command-length budget. So all the unsets become one tmux invocation,
+     chained with `\;` and in tmux's short spelling, and the five cost
+     thirteen bytes more than the three separate lines they replace.
+
+5. **The hold lasts while any entry asked from the window is still on the
+   list.**
+   - Ran and exited 0, dismissed with `d`, or withdrawn with `drop`: the entry
+     is off the list, and the window is released once no other entry from it
+     remains.
+   - A failed run, or a run the person stopped: the entry stays on the list,
+     so the window stays held. The agent's `wait` returns 5, which wakes the
+     agent and signals `working`. Its next `done` reads `waiting` again, which
+     is right: the command is still owed, and the briefing has told the agent
+     to ask the person what happened.
+   - `wait` running out of time: the entry is still waiting, so the hold stays.
+   - Several entries from one window: the window is held until the last of
+     them leaves the list, and the line counts them meanwhile.
+   - An entry put back from the history with `u`: not held again. Its `wait`
+     has already returned "dismissed" and the agent has moved on. Only `add`
+     makes a hold, and only from the asking window. Putting the entry back
+     also forgets which window asked, so it keeps up no hold that another
+     entry from that window made, either.
+
+6. **The release fixes the state itself, at once.** Whatever takes an entry
+   off the list lifts the hold in the same step: Enter or `d` in the list, or
+   `drop`. So the `!` goes as the person acts, not at the agent's next Stop. The
+   agent's own hooks then follow and agree. `wait` sees the outcome within two
+   seconds and returns. The background task returning starts a turn, and that
+   turn fires `UserPromptSubmit`, which runs `signal working`. This was checked
+   on 2026-11-24 against claude in a treewright window: the window's state read
+   `done` as a background task exited, and `working` once the task's
+   notification had woken the agent. The release never waits on the agent, and
+   the agent never undoes the release.
+
+   The release is a reconciliation, not a message about one entry. It looks
+   at every window on the server that carries a hold, and lifts each one that
+   no waiting entry names by the id and agent name recorded at `add`. It runs
+   when the list opens and whenever the list changes the queue, in `drop`, and
+   in `wait` as it returns. Running it in `wait` repairs a release that was
+   missed anywhere else:
+   - a list from an older binary, still open across an upgrade;
+   - a crash between retiring the entry and lifting the hold;
+   - a list opened from a client on another tmux server.
+
+   `wait` runs in the asking agent's own pane, so it is on the right server by
+   construction. `internal/plugin/cmdq` stays free of tmux: `internal/cli`
+   hands the screen a function to call whenever it has changed the queue.
+
+7. **A window that is no longer the one that asked gets no write.** Window ids
+   are unique for a server's life and are reused after a restart, and a hold
+   dies with the server, as every window option does. The reconciliation only
+   lifts holds that exist. So a closed window has nothing to touch, and a
+   window that never held anything is never written to. The agent name stops a
+   stale entry from keeping a new hold alive. After a restart, an old entry
+   naming `@4` claims a new `@4`'s hold only when the name stamped there is the
+   same. That means it is the same worktree's agent, or the same scratch
+   session's, and the person does still owe it the command. The reconciliation
+   never makes a hold, only lifts one.
+
+8. **What reads the hold.**
+   - `ls --json` gains `agent_hold`: the line, empty when the window holds
+     nothing. `agent_state` follows the option, so it reads `waiting`. With
+     both, the base agent can tell the person "eng-1 has a command waiting for
+     you in the queue", rather than send them to a window with nothing in it
+     to answer.
+   - The `ls` table and the worktree picker do not change. The AGENT column
+     says `waiting`, and the name has its `!`. A second line under the state
+     would be the natural place for the reason, as `doctor` does with its
+     findings. But the picker shows the same table, numbers single-line rows,
+     and must never be handed a newline. A layout for `ls` alone would be a
+     second layout for `popupSize` to mirror. And the window the `!` sends the
+     person to ends with the agent's message naming the command and the key,
+     which is the answer there too.
+   - `@treewright_agent_since` stays reserved. Nothing here needs it, and it
+     does not come free with the hold: it would mean a write on every signal,
+     and a column to show it in.
+
+9. **What becomes a promise.** These are the rows in
+   [`compatibility.md`](compatibility.md):
+   - `@treewright_agent_hold` joins the public window options. Its being set
+     is the promise; the wording of its line is prose.
+   - `@treewright_agent_state`'s value is redefined as the state the window
+     shows.
+   - `agent_hold` joins `ls --json`.
+   - The `signal` row says where a `done` reads `waiting`.
+
+   `@treewright_agent_signaled` is bookkeeping and is promised to nobody. One
+   existing reader notices the change: anything that waits for `done` to mean
+   "the turn is over". The agent guide teaches exactly that for `send`, where a
+   reply has no other way back. A turn that ends with a command still queued
+   now reads `waiting`, with `agent_hold` set. The guide gains that clause, and
+   the release that carries this names it.
+
+10. **The briefing tells the agent its window waits for it.** One more
+    paragraph in `cmdqBriefing`. The window shows `waiting`, with a `!` on its
+    name, until the person has run or dismissed everything the agent queued,
+    and `drop` lifts the hold along with the entry. The agent should still tell
+    the person what it queued and which key opens the list, because the `!`
+    says "this window", not "the list". The `wait` goes in the background as
+    before. A foreground `wait` keeps the turn open, so the window shows
+    `working` and never `waiting`.
+
+**The `!` is not the list announcing itself.** "What it keeps" says nothing
+announces itself: no notification, no bell, no window opening on its own. The
+hold adds none of those. The `!` is the asking agent's window saying what it
+already says for a permission prompt, on the channel it already had. Nothing
+opens, rings or runs, and only the person opens the list.
+
+**Agents write, treewright displays, still.** The hold is the agent's own
+statement, made by a command it ran from its own pane, as `yield` is. What
+lifts it is the person seeing to the command. A lifted hold shows the verb the
+agent last sent, unchanged. treewright never invents a verb, and the one
+translation it makes is `done` into `waiting`, only while the agent's own
+`add` stands.
 
 ### An entry whose directory has gone
 
