@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,14 +59,43 @@ func writeCache(t *testing.T, fetched time.Time, pulls ...reviews.Pull) {
 	}
 }
 
-// ghAnswers is what stubGH's gh prints for each question the refresh asks.
-type ghAnswers struct {
-	requested, again, reviewed, mine []map[string]any
-	// views is each pull request's latest reviews, by number.
-	views map[int][]map[string]any
+// failAt records a run of failed refreshes, one for each reason given, as
+// refreshes that failed would have left it — the last of them started at
+// started — in place of whatever record there was.
+func failAt(t *testing.T, started time.Time, whys ...string) {
+	t.Helper()
+	dir := reviews.Dir()
+	if err := reviews.SaveRecord(dir, reviews.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, why := range whys {
+		if err := reviews.RecordStart(dir, started); err != nil {
+			t.Fatal(err)
+		}
+		if err := reviews.RecordFailure(dir, why, started); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
-// hit is one row of gh's search output, in the shape gh prints it.
+// secondaryLimit is the failure the 2026-12-03 incident recorded, as gh's
+// first line of it reached the plugin.
+const secondaryLimit = "HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. " +
+	"For more on scraping GitHub and how it may affect your rights, please review our Terms of Service"
+
+// ghAnswers is what stubGH's gh answers the refresh's one question with: the
+// rows each of its four searches finds.
+type ghAnswers struct {
+	requested, again, reviewed, mine []map[string]any
+	// views is each reviewed pull request's latest reviews, by number, which
+	// the answer carries on the reviewed search's rows.
+	views map[int][]map[string]any
+	// fail, when set, is what gh says on stderr to every question but the
+	// local login, exiting 1 — GitHub refusing, as the plugin sees it.
+	fail string
+}
+
+// hit is one row of a search's answer, in the shape GitHub gives it.
 func hit(number int, repo string, ageDays int) map[string]any {
 	return map[string]any{
 		"number":     number,
@@ -77,9 +107,9 @@ func hit(number int, repo string, ageDays int) map[string]any {
 	}
 }
 
-// stubGH puts a gh first on PATH that answers the refresh's questions from
-// files, as the real one would answer them from GitHub, and logs every call it
-// was asked. It is a POSIX sh script, since it runs on both CI platforms.
+// stubGH puts a gh first on PATH that answers the refresh's GraphQL question
+// from a file, as the real one would answer it from GitHub, and logs every call
+// it was asked. It is a POSIX sh script, since it runs on both CI platforms.
 func stubGH(t *testing.T, a ghAnswers) (calls string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -92,35 +122,42 @@ func stubGH(t *testing.T, a ghAnswers) (calls string) {
 			t.Fatal(err)
 		}
 	}
-	orEmpty := func(rows []map[string]any) []map[string]any {
+	nodes := func(rows []map[string]any) map[string]any {
 		if rows == nil {
-			return []map[string]any{}
+			rows = []map[string]any{}
 		}
-		return rows
+		return map[string]any{"nodes": rows}
 	}
-	write("requested.json", orEmpty(a.requested))
-	write("again.json", orEmpty(a.again))
-	write("reviewed.json", orEmpty(a.reviewed))
-	write("mine.json", orEmpty(a.mine))
-	write("user.json", map[string]any{"login": "me"})
-	for number, latest := range a.views {
-		write(fmt.Sprintf("view-%d.json", number), map[string]any{"latestReviews": latest})
+	reviewed := make([]map[string]any, 0, len(a.reviewed))
+	for _, row := range a.reviewed {
+		number, _ := row["number"].(int)
+		latest := a.views[number]
+		if latest == nil {
+			latest = []map[string]any{}
+		}
+		withReviews := maps.Clone(row)
+		withReviews["latestReviews"] = map[string]any{"nodes": latest}
+		reviewed = append(reviewed, withReviews)
+	}
+	write("graphql.json", map[string]any{"data": map[string]any{
+		"viewer":    map[string]any{"login": "me"},
+		"requested": nodes(a.requested),
+		"again":     nodes(a.again),
+		"reviewed":  nodes(reviewed),
+		"mine":      nodes(a.mine),
+	}})
+	if err := os.WriteFile(filepath.Join(dir, "fail"), []byte(a.fail), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	calls = filepath.Join(dir, "calls")
 	script := `#!/bin/sh
 d='` + dir + `'
-echo "$*" >> "$d/calls"
-case "$*" in
+echo "$1 $2" >> "$d/calls"
+if [ "$*" != "auth token" ] && [ -s "$d/fail" ]; then cat "$d/fail" >&2; exit 1; fi
+case "$1 $2" in
   "auth token") echo not-a-real-token ;;
-  "api user") cat "$d/user.json" ;;
-  *"--review-requested=@me --reviewed-by=@me"*) cat "$d/again.json" ;;
-  *"--review-requested=@me"*) cat "$d/requested.json" ;;
-  *"--reviewed-by=@me"*) cat "$d/reviewed.json" ;;
-  *"--author=@me"*) cat "$d/mine.json" ;;
-  "pr view "*)
-    n=${3##*/}
-    if [ -f "$d/view-$n.json" ]; then cat "$d/view-$n.json"; else echo "no such pull request" >&2; exit 1; fi ;;
+  "api graphql") cat "$d/graphql.json" ;;
   *) echo "gh stub: nothing to say to: $*" >&2; exit 1 ;;
 esac
 `
@@ -275,9 +312,10 @@ func TestAnOldCacheIsRefreshedInTheBackground(t *testing.T) {
 		t.Errorf("pill = %q, want the old cache drawn while the refresh runs", r.stdout)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	started := time.Now()
+	deadline := started.Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if c := reviews.Load(reviews.Dir()); c.Fresh(time.Now()) && !reviews.Locked(reviews.Dir()) {
+		if c := reviews.Load(reviews.Dir()); c.Fetched.After(started) && !reviews.Locked(reviews.Dir()) {
 			if len(c.Pulls) != 1 || c.Pulls[0].Number != 31 {
 				t.Errorf("refreshed cache = %+v, want #31 alone", c.Pulls)
 			}
@@ -285,8 +323,7 @@ func TestAnOldCacheIsRefreshedInTheBackground(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	why, _, _ := reviews.LastFailure(reviews.Dir())
-	t.Fatalf("no background refresh landed in the cache (last failure: %q)", why)
+	t.Fatalf("no background refresh landed in the cache (last failure: %q)", reviews.LoadRecord(reviews.Dir()).Why)
 }
 
 // TestAFreshCacheStartsNoRefresh: the status line asks GitHub nothing while the
@@ -361,15 +398,15 @@ func TestAFailedRefreshKeepsTheCacheItHad(t *testing.T) {
 	if c := reviews.Load(reviews.Dir()); len(c.Pulls) != 1 || c.Pulls[0].Number != 11 {
 		t.Errorf("cache after a failed refresh = %+v, want the old one untouched", c.Pulls)
 	}
-	if why, _, failed := reviews.LastFailure(reviews.Dir()); !failed || !strings.Contains(why, "stubbed out") {
-		t.Errorf("recorded failure = %q, %v — want gh's sentence kept", why, failed)
+	if rec := reviews.LoadRecord(reviews.Dir()); !rec.Failing() || !strings.Contains(rec.Why, "stubbed out") {
+		t.Errorf("recorded failure = %+v — want gh's sentence kept", rec)
 	}
 
 	// And the next refresh that works forgets it.
 	stubGH(t, ghAnswers{})
 	f.mustRun("reviews", "refresh")
-	if why, _, failed := reviews.LastFailure(reviews.Dir()); failed {
-		t.Errorf("a failure %q survived a refresh that worked", why)
+	if rec := reviews.LoadRecord(reviews.Dir()); rec.Failing() {
+		t.Errorf("a failure %q survived a refresh that worked", rec.Why)
 	}
 }
 
@@ -390,8 +427,8 @@ func TestARefreshWithoutGHNamesThePathItSearched(t *testing.T) {
 			t.Errorf("error = %q, want it to say %q", msg, want)
 		}
 	}
-	if why, _, failed := reviews.LastFailure(reviews.Dir()); !failed || !strings.Contains(why, "not on PATH") {
-		t.Errorf("recorded failure = %q, want it kept for the picker and doctor", why)
+	if rec := reviews.LoadRecord(reviews.Dir()); !rec.Failing() || !strings.Contains(rec.Why, "not on PATH") {
+		t.Errorf("recorded failure = %q, want it kept for the picker and doctor", rec.Why)
 	}
 }
 
@@ -412,6 +449,193 @@ func TestASecondRefreshDefersToTheOneRunning(t *testing.T) {
 	}
 	if _, err := os.Stat(calls); err == nil {
 		t.Errorf("gh was asked something while another refresh held the lock")
+	}
+}
+
+// ---- spacing the refreshes -------------------------------------------------
+
+// asked reports whether the stub gh was asked anything, waiting a moment first
+// for a background refresh that might have been started — which is the thing
+// a test of "starts nothing" has to give a chance to happen.
+func asked(t *testing.T, calls string) bool {
+	t.Helper()
+	time.Sleep(300 * time.Millisecond)
+	_, err := os.Stat(calls)
+	return err == nil
+}
+
+// TestAFailedRefreshStartsNoOtherWithinItsInterval is the incident. A failure
+// left the cache as old as it was, so every status-line redraw — every ten
+// seconds, on each of three clients — started another, until GitHub's
+// secondary rate limit refused them. The interval runs from the last refresh
+// started, whatever became of it.
+func TestAFailedRefreshStartsNoOtherWithinItsInterval(t *testing.T) {
+	f := newFixture(t, "")
+	writeCache(t, time.Now().Add(-time.Hour), pull(11, fixtureRepo(t, f), reviews.New, 1))
+	if r := f.exec("reviews", "refresh"); r.err == nil { // the fixture's gh, which fails
+		t.Fatalf("refresh with a failing gh succeeded\n%s", r.both())
+	}
+
+	calls := stubGH(t, ghAnswers{})
+	for range 3 {
+		if r := f.exec("reviews", "segment", "-d", f.MainDir); !strings.Contains(r.stdout, "tw-pr-11") {
+			t.Errorf("pill = %q, want the old cache drawn as it was", r.stdout)
+		}
+	}
+	if asked(t, calls) {
+		body, _ := os.ReadFile(calls)
+		t.Errorf("gh was asked %q within five minutes of a failed refresh", body)
+	}
+
+	// And the refresh the segment would start asks for itself under the lock,
+	// for the one started before the failure was recorded.
+	r := f.exec("reviews", "refresh", "--if-due")
+	if r.err != nil || !strings.Contains(flat(r.stderr), "no refresh is due yet next try in 5 minutes") {
+		t.Errorf("refresh --if-due after a failure = %v\n%s, want it to say when the next is due and ask nothing", r.err, r.stderr)
+	}
+	if asked(t, calls) {
+		t.Errorf("refresh --if-due asked gh within the interval")
+	}
+}
+
+// TestFailuresInARowWidenTheGap: ten minutes after the second, which is not
+// yet at nine and is at eleven.
+func TestFailuresInARowWidenTheGap(t *testing.T) {
+	f := newFixture(t, "")
+	writeCache(t, time.Now().Add(-time.Hour))
+	calls := stubGH(t, ghAnswers{})
+
+	failAt(t, time.Now().Add(-9*time.Minute), "gh search: could not resolve host", "gh search: could not resolve host")
+	r := f.exec("reviews", "refresh", "--if-due")
+	if !strings.Contains(flat(r.stderr), "next try in 1 minute, after 2 failures in a row") || asked(t, calls) {
+		t.Errorf("nine minutes after the second failure = %s, want a minute still to wait and gh not asked", r.stderr)
+	}
+
+	failAt(t, time.Now().Add(-11*time.Minute), "gh search: could not resolve host", "gh search: could not resolve host")
+	f.mustRun("reviews", "refresh", "--if-due")
+	if !asked(t, calls) {
+		t.Errorf("eleven minutes after the second failure, refresh --if-due asked gh nothing")
+	}
+}
+
+// TestARateLimitWaitsHalfAnHour: the failure is said plainly, with when the
+// next automatic try is, and nothing automatic asks again before then.
+func TestARateLimitWaitsHalfAnHour(t *testing.T) {
+	f := newFixture(t, "")
+	writeCache(t, time.Now().Add(-time.Hour))
+	stubGH(t, ghAnswers{fail: secondaryLimit})
+
+	r := f.exec("reviews", "refresh")
+	if r.err == nil {
+		t.Fatalf("refresh refused by a rate limit succeeded\n%s", r.both())
+	}
+	msg := flat(r.err.Error())
+	for _, want := range []string{
+		"the refresh was rate-limited by GitHub",
+		"secondary rate limit",
+		"next try in 30 minutes, waiting out the rate limit",
+		"asking again before then can extend the limit",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error = %q, want %q", msg, want)
+		}
+	}
+
+	calls := stubGH(t, ghAnswers{})
+	rec := reviews.LoadRecord(reviews.Dir())
+	rec.Started = time.Now().Add(-25 * time.Minute)
+	if err := reviews.SaveRecord(reviews.Dir(), rec); err != nil {
+		t.Fatal(err)
+	}
+	f.exec("reviews", "segment", "-d", f.MainDir)
+	if r := f.exec("reviews", "refresh", "--if-due"); asked(t, calls) || !strings.Contains(flat(r.stderr), "in 5 minutes, waiting out") {
+		t.Errorf("twenty-five minutes after a rate limit = %s, want five more to wait and gh not asked", r.stderr)
+	}
+}
+
+// TestASuccessEndsTheBackoff: after an hour's wait, the next refresh that
+// works puts the gap back to five minutes.
+func TestASuccessEndsTheBackoff(t *testing.T) {
+	f := newFixture(t, "")
+	stubGH(t, ghAnswers{})
+	failAt(t, time.Now().Add(-61*time.Minute), secondaryLimit, secondaryLimit, secondaryLimit)
+
+	f.mustRun("reviews", "refresh", "--if-due")
+	rec := reviews.LoadRecord(reviews.Dir())
+	if rec.Failing() || rec.RateLimited || rec.Wait() != reviews.MaxAge {
+		t.Errorf("record after a refresh that worked = %+v, want no failures and a five-minute gap", rec)
+	}
+	if r := f.exec("reviews", "refresh", "--if-due"); !strings.Contains(flat(r.stderr), "next try in 5 minutes") {
+		t.Errorf("refresh --if-due straight after one that worked = %s, want five minutes to wait", r.stderr)
+	}
+}
+
+// TestARefreshTypedByHandAsksWhateverTheBackoff: a person asking is a request,
+// not a retry — and if GitHub is still limiting, they are told so.
+func TestARefreshTypedByHandAsksWhateverTheBackoff(t *testing.T) {
+	f := newFixture(t, "")
+	failAt(t, time.Now(), secondaryLimit)
+	calls := stubGH(t, ghAnswers{fail: secondaryLimit})
+
+	r := f.exec("reviews", "refresh")
+	if !asked(t, calls) {
+		t.Errorf("a refresh typed inside a rate limit's wait asked gh nothing")
+	}
+	if r.err == nil || !strings.Contains(flat(r.err.Error()), "rate-limited by GitHub") {
+		t.Errorf("refresh still limited = %v, want it to say so", r.err)
+	}
+	// Two in a row now: the next waits the hour.
+	if rec := reviews.LoadRecord(reviews.Dir()); rec.Failures != 2 || rec.Wait() != time.Hour {
+		t.Errorf("record after a second rate limit = %+v, want an hour's wait", rec)
+	}
+}
+
+// TestThePickerWaitsOutARateLimitWithNothingCached: opening the picker is a
+// request too, but opened and reopened on an empty list while GitHub is
+// limiting it would be the retry loop by hand. An ordinary failure is asked
+// again.
+func TestThePickerWaitsOutARateLimitWithNothingCached(t *testing.T) {
+	f := newFixture(t, "")
+	calls := stubGH(t, ghAnswers{requested: []map[string]any{hit(21, elsewhereOnGitHub, 1)}})
+
+	failAt(t, time.Now().Add(-10*time.Minute), secondaryLimit)
+	r := f.exec("reviews")
+	if r.err == nil {
+		t.Fatalf("picker with nothing cached inside a rate limit's wait succeeded\n%s", r.both())
+	}
+	msg := flat(r.err.Error())
+	for _, want := range []string{"nothing is cached yet, and the last refresh was rate-limited by GitHub", "next try in 20 minutes"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error = %q, want %q", msg, want)
+		}
+	}
+	if asked(t, calls) {
+		t.Errorf("the picker asked gh inside a rate limit's wait")
+	}
+
+	failAt(t, time.Now(), "gh search: could not resolve host")
+	if r := f.exec("reviews"); r.err != nil || !asked(t, calls) {
+		t.Errorf("picker with nothing cached after an ordinary failure = %v, want GitHub asked again\n%s", r.err, r.stderr)
+	}
+}
+
+// TestThePopupMakesRoomForAFailure: the warning above the table, and with no
+// rows the warning or the refusal on its own, which is wider than the popup an
+// empty queue gets.
+func TestThePopupMakesRoomForAFailure(t *testing.T) {
+	f := newFixture(t, "")
+	repo := fixtureRepo(t, f)
+	failAt(t, time.Now(), secondaryLimit)
+	if w, h := reviewsPopupSize(); w < 80 || h < 9 {
+		t.Errorf("popup for a failure and no rows = %dx%d, want room for the refusal", w, h)
+	}
+	writeCache(t, time.Now(), pull(1, repo, reviews.New, 1))
+	_, failing := reviewsPopupSize()
+	if err := reviews.RecordSuccess(reviews.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reviewsPopupSize(); failing != ok+5 {
+		t.Errorf("popup height with a failure = %d, without = %d, want five lines more for the warning", failing, ok)
 	}
 }
 
@@ -549,9 +773,7 @@ func TestThePickerRefusesWithoutGH(t *testing.T) {
 func TestThePickerSaysWhenItsListIsOld(t *testing.T) {
 	f := newFixture(t, "")
 	writeCache(t, time.Now().Add(-3*time.Hour), pull(21, elsewhereOnGitHub, reviews.New, 1))
-	if err := reviews.RecordFailure(reviews.Dir(), "gh search: could not resolve host"); err != nil {
-		t.Fatal(err)
-	}
+	failAt(t, time.Now().Add(-2*time.Minute), "gh search: could not resolve host", "gh search: could not resolve host")
 	// A lock, so the picker starts no refresh of its own to race the assertion.
 	release, err := reviews.Lock(reviews.Dir())
 	if err != nil {
@@ -561,7 +783,11 @@ func TestThePickerSaysWhenItsListIsOld(t *testing.T) {
 
 	r := f.exec("reviews")
 	got := flat(r.stderr)
-	for _, want := range []string{"warning: the last refresh failed", "fetched 3 hours ago", "could not resolve host"} {
+	for _, want := range []string{
+		"warning: the last refresh failed", "fetched 3 hours ago", "could not resolve host",
+		// Ten minutes after the second failure in a row began, two minutes ago.
+		"next try in 8 minutes, after 2 failures in a row",
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
@@ -682,7 +908,10 @@ func TestReviewsRefusesWhatItsSubcommandDoesNotTake(t *testing.T) {
 		{[]string{"reviews", "--repo", "proj", "--dir", "."}, "not both"},
 		{[]string{"reviews", "segment", "--repo", "proj"}, "segment takes --dir"},
 		{[]string{"reviews", "click", "--label", "x", "tw-pr-1"}, "click takes only --dir"},
-		{[]string{"reviews", "refresh", "-d", "."}, "refresh takes no flags"},
+		{[]string{"reviews", "refresh", "-d", "."}, "refresh takes only --if-due"},
+		{[]string{"reviews", "--if-due"}, `--if-due is for "reviews refresh"`},
+		{[]string{"reviews", "segment", "--if-due"}, "segment takes --dir"},
+		{[]string{"reviews", "click", "--if-due", "tw-pr-1"}, "click takes only --dir"},
 		{[]string{"reviews", "refresh", "now"}, `unexpected argument "now"`},
 		{[]string{"reviews", "segment", "extra"}, `unexpected argument "extra"`},
 		{[]string{"reviews", "pill"}, `no sub-command "pill"`},
@@ -746,11 +975,16 @@ func TestDoctorReportsThePluginOnceUsed(t *testing.T) {
 		}
 	}
 
-	if err := reviews.RecordFailure(reviews.Dir(), "gh search: HTTP 401"); err != nil {
-		t.Fatal(err)
+	failAt(t, time.Now().Add(-time.Minute), "gh search: HTTP 401")
+	if got := has(t, findings(t, f), "reviews: refresh the last one failed, 1 minute ago gh search: HTTP 401 next try in 4 minutes"); got != "warn" {
+		t.Errorf("a failed refresh = %q, want a warning naming the next try", got)
 	}
-	if got := has(t, findings(t, f), "reviews: refresh the last one failed"); got != "warn" {
-		t.Errorf("a failed refresh = %q, want a warning", got)
+	failAt(t, time.Now().Add(-time.Minute), "gh search: HTTP 403: You have exceeded a secondary rate limit")
+	if got := has(t, findings(t, f), "reviews: refresh the last one was rate-limited by GitHub, 1 minute ago"); got != "warn" {
+		t.Errorf("a rate-limited refresh = %q, want a warning saying so", got)
+	}
+	if got := has(t, findings(t, f), "next try in 29 minutes, waiting out the rate limit"); got != "warn" {
+		t.Errorf("a rate-limited refresh = %q, want the half-hour wait named", got)
 	}
 }
 

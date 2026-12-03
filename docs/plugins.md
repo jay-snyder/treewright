@@ -189,13 +189,18 @@ from the release check is everything else:
   automatic check cheap. tmux runs the segment every status-interval, for every
   attached client, and a query per redraw would be a rate limit within the hour.
   So the segment reads only the cache, and starts a refresh in the background
-  when the cache is more than five minutes old, at most one at a time.
+  at most one at a time, and **no sooner than five minutes after the last one
+  started, whatever became of it** — further apart while they fail, and half an
+  hour once GitHub says it is rate-limiting. Spacing successes instead is how a
+  single failure became a search every few seconds; see "Spacing the
+  refreshes" under `reviews`.
 - **An unanswerable query is silent where nobody asked and spoken where somebody
   did.** The status line keeps the last good list when GitHub cannot be reached.
   The picker, which a person opened, says the list is stale and why; `tw reviews
   refresh`, which a person typed, says what failed; and `doctor` reports the last
   failure — read from disk, so an offline laptop still gets no network call made
-  on its behalf.
+  on its behalf. The picker and `doctor` both say when the next automatic try
+  will be, so a failure reads as being waited out rather than retried.
 
 ### tmux goes through treewright
 
@@ -279,7 +284,7 @@ still ships bash 3.2, and the script `reviews` came from uses arrays that need
 **`reviews` is Go, entirely.** Its picker opens a popup and its handoff opens a
 window, so both are Go by rule six before anything else is weighed; it resolves
 repositories from the registry, which is Go by rule two. What would have been
-left for a script is the refresh — five `gh` queries and some joining — and that
+left for a script is the refresh — a `gh` query and some joining — and that
 is exactly where the script's portability lived: the `stat`, the `date`, the
 `awk` and the bash 4. Splitting would have kept the part that most needed
 porting in the language that made it need porting, with a second test harness
@@ -355,9 +360,9 @@ Every row carries a kind, and both surfaces show it:
 
 GitHub drops a review request the moment any review is submitted, so the
 `changes` and `commented` rows are rebuilt from a second search — pull requests
-you have reviewed — with your own latest review on each looked up one at a time,
-since search can filter only on a pull request's overall decision, which a
-colleague's approval satisfies. They stay until you approve, the pull request
+you have reviewed — with your own latest review read on each, since search can
+filter only on a pull request's overall decision, which a colleague's approval
+satisfies. They stay until you approve, the pull request
 closes, or its author asks again, which moves it back into the queue as a
 re-request. Replying in a thread, or submitting with the "Comment" choice still
 selected, records a comment-only review; a round of changes meant as a request
@@ -383,12 +388,111 @@ same path by its binding, which is what makes the handoff sound: the scratch
 window it opens is opened in the repository the list was about.
 
 The cache is `${XDG_CACHE_HOME:-~/.cache}/treewright/reviews/`: the pull requests
-as JSON, the lock a refresh holds, and the last refresh's failure when it
-failed. Its format is not promised to anybody. A refresh that fails keeps the
-previous cache rather than writing part of a new one, and a lock older than two
-minutes is broken, so a refresh killed halfway cannot wedge the next. A refresh
-costs four searches and a user lookup, plus one request for each pull request you
-have reviewed that is not already in the queue.
+as JSON, the lock a refresh holds, and the record of the refreshes — when the
+last one started, and the failures in a row that ended with it. Its format is
+not promised to anybody. A refresh that fails keeps the previous cache rather
+than writing part of a new one, and a lock older than two minutes is broken, so
+a refresh killed halfway cannot wedge the next. A refresh is one GraphQL request.
+
+### Spacing the refreshes
+
+**No automatic refresh starts sooner than its interval after the last one
+started, whatever became of it.** The interval is five minutes after one that
+worked. After a failure it doubles with each one in a row — five minutes, ten,
+twenty, forty — to an hour at most, and a failure GitHub said was a rate limit
+doubles from half an hour instead. A refresh that works puts it back to five
+minutes. Every automatic path follows it: the segment, and the picker's refresh
+beside a cache it shows as it is.
+
+The rule is the fix for what happened on 2026-12-03, when a refresh failed with:
+
+```
+gh search: HTTP 403: You have exceeded a secondary rate limit. Please wait a
+few minutes before you try again. For more on scraping GitHub and how it may
+affect your rights, please review our Terms of Service (...)
+```
+
+The interval used to be measured from the cache's own time, which only a refresh
+that worked writes. A failure left the cache as old as it was and let go of the
+lock, so the next segment — tmux runs one every status-interval, ten seconds on
+that machine, for each of three attached clients — started another. Each was
+four searches against a search API that allows about thirty requests a minute, a
+user lookup, and a request per pull request reviewed and not requested: one
+failure, such as a laptop waking before its network, became a search every few
+seconds. That is what GitHub's secondary rate limit is for, and every retry made
+while it held could only extend it. It was a retry loop with no backoff, and it
+stopped only when a refresh happened to get through, roughly six minutes in.
+
+**The start is recorded, not only the outcome.** A refresh writes the record as
+it starts, before it asks GitHub anything, and again when it knows how it went.
+One killed halfway, or still asking when its lock went stale, then counts as an
+attempt, where spacing by outcomes alone would leave the next redraw believing
+nothing had been tried. A refresh that cannot write its start stops there, since
+a failure that left no trace to be spaced by is exactly the loop.
+
+**It is asked twice: by the segment, and again under the lock.** The segment
+reads the record before starting anything, so a status line redrawing every few
+seconds starts no process at all between refreshes. But three clients redraw at
+once, and each can start a refresh before the first has written its start; the
+second and third find the lock taken, unless the first failed fast enough —
+offline, in milliseconds — to have let it go before they looked. So the refresh
+the segment starts is `reviews refresh --if-due`, which asks again once it holds
+the lock, and the rule holds rather than being likely to.
+
+`--if-due` is a flag, documented, rather than an environment variable or a
+sub-command left out of help. The command line is where the difference between a
+refresh somebody asked for and one a status line asked for belongs, since that
+is the whole of the difference, and a flag the parser takes and help omits is
+one nobody can find out about — the argument `TestEveryFlagIsDocumented` makes.
+It is the one documented flag the fish completions leave out, and on purpose:
+editing a shim changes its fingerprint, and every shell would report a stale
+wrapper for a flag nobody types. The next change that touches the fish shim
+for its own reasons can add it.
+
+**A rate limit is recognized by gh's words for it**, since gh reports a failed
+call as a sentence and exit status 1 whatever the HTTP status was: "rate limit"
+in any spelling — the primary limit, the secondary one, GraphQL's
+`RATE_LIMITED` — a 429, or the "abuse detection" GitHub called the secondary
+limit before. **Half an hour is a guess, made long on purpose.** The sentence
+does not carry GitHub's `Retry-After`, so how long the limit lasts is not known
+here. GitHub's message says "a few minutes", and requests made while it holds
+can extend it, so half an hour waits that out several times over. What it costs
+is a pill up to half an hour behind, which the picker labels and a person can
+override. A second limit in a row waits the hour.
+
+**Every failure backs off, including ones that never reached GitHub** — no `gh`
+on `PATH`, no login. Telling them apart would mean guessing from text which
+failures cost GitHub a request. And backing off one that cost nothing only makes
+the next try later, which `reviews refresh` removes for the person who has just
+installed `gh`.
+
+**What a person asks for still runs.** `tw reviews refresh` typed at a prompt is
+a request, not a retry, and asks now whatever the failures before it. When
+GitHub refuses it for the rate, it says so plainly — an `HTTP 403` otherwise
+reads as a permissions problem — and says when the automatic refresh will next
+try, and that asking again before then can extend the limit. The picker, opened
+on a cache that has never been written, asks GitHub as before, unless the last
+refresh was rate-limited and its wait is still running. A picker opened, closed
+and opened again on an empty list would be the same loop by hand, each try
+extending the limit it was waiting on, so it says when the next try is instead.
+
+**The picker and `doctor` say when the next automatic try is**, and why it is
+far off when it is — "after 3 failures in a row", "waiting out the rate limit".
+A person who sees a failure should be able to tell that it is being waited out
+rather than retried at every redraw, which is the first thing a failure makes
+them wonder. The picker cuts gh's sentence to one line of the terminal: the
+secondary limit's runs to three hundred columns, and wrapped it would push the
+table the popup was sized for off its top. `doctor` prints it whole.
+
+**A refresh is one GraphQL request**, where it was four searches, a user lookup
+and a request per pull request reviewed and not requested. The four searches
+are aliased `search` fields with the qualifiers the REST searches had, `viewer`
+is the user lookup, and each reviewer's latest review is read on the reviewed
+pull requests where they stand. The number of requests is much of what the
+secondary limit watches, and a refresh is a single call, comfortably inside the
+lock's two minutes. Checked against the REST refresh with one real request: the same rows
+in the same order, a `commented` row and three `yours` among them. The queue had
+no `new` or `re-request` row that day to compare.
 
 ### The pill
 

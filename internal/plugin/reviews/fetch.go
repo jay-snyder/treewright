@@ -82,22 +82,64 @@ func firstLine(s string) string {
 	return line
 }
 
-// searchFields is what each search asks for, and searchLimit how many of each
-// kind it takes: the most recent fifty open pull requests is far past where a
-// review queue stops being one.
-const (
-	searchFields = "number,title,url,author,repository,createdAt"
-	searchLimit  = "50"
-)
+// searchLimit is how many of each kind a refresh takes: the most recent fifty
+// open pull requests is far past where a review queue stops being one.
+const searchLimit = 50
 
-// searchHit is one row of gh's search output, in the parts of it Fetch reads.
+// queueQuery is the whole refresh, asked as one GraphQL request.
 //
-// No struct tags: gh spells its fields in camelCase, and encoding/json matches
-// a field name to a key case-insensitively when no tag says otherwise. A tag
-// would have to spell gh's names, which the linter refuses for JSON this
-// repository defines — and this JSON is gh's, so the field names are the
-// honest place to match it.
-type searchHit struct {
+// One rather than the five-and-more REST calls it replaces — four `gh search
+// prs`, `gh api user`, and a `gh pr view` for every pull request reviewed and
+// not requested — because the number of requests is much of what GitHub's
+// secondary rate limit watches, and a status line on three clients is a lot
+// of requesters. The four searches are the REST ones with the same qualifiers,
+// aliased; `viewer` is the user lookup; and the latest reviews are read on the
+// reviewed pull requests where they stand instead of one request each. See
+// "Spacing the refreshes" in docs/plugins.md.
+//
+// state:open and type:pr are spelled as gh spelled them for the REST search,
+// so the two cannot disagree about what was asked. latestReviews takes the
+// hundred gh pr view takes.
+var queueQuery = strings.Join([]string{
+	`query {`,
+	`  viewer { login }`,
+	searchAlias("requested", "review-requested:@me", "...pull"),
+	searchAlias("again", "review-requested:@me reviewed-by:@me", "...pull"),
+	searchAlias("reviewed", "reviewed-by:@me", "...pull ...reviews"),
+	searchAlias("mine", "author:@me", "...pull"),
+	`}`,
+	`fragment pull on PullRequest { number title url createdAt author { login } repository { nameWithOwner } }`,
+	`fragment reviews on PullRequest { latestReviews(first: 100) { nodes { author { login } state } } }`,
+}, "\n")
+
+func searchAlias(alias, qualifiers, fields string) string {
+	return fmt.Sprintf(`  %s: search(type: ISSUE, first: %d, query: "%s state:open type:pr") { nodes { %s } }`,
+		alias, searchLimit, qualifiers, fields)
+}
+
+// queueAnswer is what queueQuery comes back as, in the parts Fetch reads.
+//
+// No struct tags: GitHub spells its fields in camelCase, and encoding/json
+// matches a field name to a key case-insensitively when no tag says otherwise.
+// A tag would have to spell GitHub's names, which the linter refuses for JSON
+// this repository defines — and this JSON is GitHub's, so the field names are
+// the honest place to match it.
+type queueAnswer struct {
+	Data struct {
+		Viewer struct {
+			Login string
+		}
+		Requested, Again, Reviewed, Mine struct {
+			Nodes []hit
+		}
+	}
+	Errors []struct {
+		Message string
+	}
+}
+
+// hit is one pull request a search found.
+type hit struct {
 	Number int
 	Title  string
 	URL    string
@@ -108,11 +150,21 @@ type searchHit struct {
 		NameWithOwner string
 	}
 	CreatedAt time.Time
+	// LatestReviews is each reviewer's latest review, asked for on the
+	// reviewed search alone.
+	LatestReviews struct {
+		Nodes []struct {
+			Author struct {
+				Login string
+			}
+			State string
+		}
+	}
 }
 
-func (h searchHit) key() string { return h.Repository.NameWithOwner + "#" + strconv.Itoa(h.Number) }
+func (h hit) key() string { return h.Repository.NameWithOwner + "#" + strconv.Itoa(h.Number) }
 
-func (h searchHit) pull(kind Kind) Pull {
+func (h hit) pull(kind Kind) Pull {
 	return Pull{
 		Number:  h.Number,
 		Repo:    h.Repository.NameWithOwner,
@@ -124,25 +176,22 @@ func (h searchHit) pull(kind Kind) Pull {
 	}
 }
 
-func search(gh Runner, query ...string) ([]searchHit, error) {
-	args := append([]string{"search", "prs"}, query...)
-	args = append(args, "--state=open", "--limit", searchLimit, "--json", searchFields)
-	out, err := gh(args...)
-	if err != nil {
-		return nil, err
+// latestBy is the state of login's latest review on the pull request, or ""
+// when they have none. An approval comes back as APPROVED, which Fetch does not
+// keep: approving is what takes a pull request off your list.
+func (h hit) latestBy(login string) string {
+	for _, r := range h.LatestReviews.Nodes {
+		if r.Author.Login == login {
+			return r.State
+		}
 	}
-	var hits []searchHit
-	if err := json.Unmarshal(out, &hits); err != nil {
-		return nil, fmt.Errorf("gh search prs %s: unreadable answer: %w", strings.Join(query, " "), err)
-	}
-	return hits, nil
+	return ""
 }
 
 // Fetch asks GitHub for every pull request waiting on you, in every repository,
 // and says what each one is to you.
 //
-// Four searches and a lookup of who you are, plus one request per pull request
-// you have reviewed that is not already in the queue:
+// Four searches and who you are, in the one request queueQuery is:
 //
 //   - requested of you, which is the queue itself;
 //   - requested of you and reviewed by you, which is what tells a re-request
@@ -152,43 +201,39 @@ func search(gh Runner, query ...string) ([]searchHit, error) {
 //     drops a request the moment any review is submitted, so they would
 //     otherwise vanish while still waiting on the author. Search filters only on
 //     a pull request's overall decision, which a colleague's approval satisfies,
-//     so your own latest review is looked up on each;
+//     so your own latest review is read on each;
 //   - opened by you, for the picker.
 //
-// Any failed search fails the whole refresh, and the caller keeps the previous
-// cache rather than writing part of a new one — a second search failing would
-// otherwise flip every re-request back to new. A single pull request whose
-// reviews cannot be read is left out instead, since that is one row and not
-// the queue.
+// Any failure fails the whole refresh, and the caller keeps the previous cache
+// rather than writing part of a new one — a search missing from the answer
+// would otherwise flip every re-request back to new.
 func Fetch(gh Runner) ([]Pull, error) {
-	requested, err := search(gh, "--review-requested=@me")
+	out, err := gh("api", "graphql", "-f", "query="+queueQuery)
 	if err != nil {
 		return nil, err
 	}
-	again, err := search(gh, "--review-requested=@me", "--reviewed-by=@me")
-	if err != nil {
-		return nil, err
+	var answer queueAnswer
+	if err := json.Unmarshal(out, &answer); err != nil {
+		return nil, fmt.Errorf("gh api graphql: unreadable answer: %w", err)
 	}
-	login, err := whoAmI(gh)
-	if err != nil {
-		return nil, err
+	// gh exits non-zero on an answer carrying errors, so this is the belt to
+	// that: an error beside partial data is still a failed refresh.
+	if len(answer.Errors) > 0 {
+		return nil, fmt.Errorf("gh api graphql: %s", answer.Errors[0].Message)
 	}
-	reviewed, err := search(gh, "--reviewed-by=@me")
-	if err != nil {
-		return nil, err
-	}
-	mine, err := search(gh, "--author=@me")
-	if err != nil {
-		return nil, err
+	found := answer.Data
+	login := found.Viewer.Login
+	if login == "" {
+		return nil, errors.New("gh api graphql: no login in the answer")
 	}
 
-	reRequested := make(map[string]bool, len(again))
-	for _, h := range again {
+	reRequested := make(map[string]bool, len(found.Again.Nodes))
+	for _, h := range found.Again.Nodes {
 		reRequested[h.key()] = true
 	}
-	queued := make(map[string]bool, len(requested))
-	pulls := make([]Pull, 0, len(requested)+len(reviewed)+len(mine))
-	for _, h := range requested {
+	queued := make(map[string]bool, len(found.Requested.Nodes))
+	pulls := make([]Pull, 0, len(found.Requested.Nodes)+len(found.Reviewed.Nodes)+len(found.Mine.Nodes))
+	for _, h := range pullsIn(found.Requested.Nodes) {
 		queued[h.key()] = true
 		kind := New
 		if reRequested[h.key()] {
@@ -196,62 +241,33 @@ func Fetch(gh Runner) ([]Pull, error) {
 		}
 		pulls = append(pulls, h.pull(kind))
 	}
-	for _, h := range reviewed {
+	for _, h := range pullsIn(found.Reviewed.Nodes) {
 		if queued[h.key()] {
 			continue
 		}
-		switch latestReview(gh, h.URL, login) {
+		switch h.latestBy(login) {
 		case "CHANGES_REQUESTED":
 			pulls = append(pulls, h.pull(Changes))
 		case "COMMENTED":
 			pulls = append(pulls, h.pull(Commented))
 		}
 	}
-	for _, h := range mine {
+	for _, h := range pullsIn(found.Mine.Nodes) {
 		pulls = append(pulls, h.pull(Yours))
 	}
 	return pulls, nil
 }
 
-func whoAmI(gh Runner) (string, error) {
-	out, err := gh("api", "user")
-	if err != nil {
-		return "", err
-	}
-	var user struct {
-		Login string
-	}
-	if err := json.Unmarshal(out, &user); err != nil || user.Login == "" {
-		return "", errors.New("gh api user: no login in the answer")
-	}
-	return user.Login, nil
-}
-
-// latestReview is the state of your own latest review on a pull request, or ""
-// when it cannot be read or you have none. An approval comes back as
-// APPROVED, which Fetch does not keep: approving is what takes a pull request
-// off your list.
-func latestReview(gh Runner, url, login string) string {
-	out, err := gh("pr", "view", url, "--json", "latestReviews")
-	if err != nil {
-		return ""
-	}
-	// Untagged for the reason searchHit is.
-	var view struct {
-		LatestReviews []struct {
-			Author struct {
-				Login string
-			}
-			State string
+// pullsIn is a search's hits less any that are not pull requests. type:pr
+// should leave none, but a search result is a union, and one that is not a
+// pull request comes back as an empty object — a row numbered zero that
+// belongs to no repository.
+func pullsIn(hits []hit) []hit {
+	kept := hits[:0:0]
+	for _, h := range hits {
+		if h.Number != 0 {
+			kept = append(kept, h)
 		}
 	}
-	if err := json.Unmarshal(out, &view); err != nil {
-		return ""
-	}
-	for _, r := range view.LatestReviews {
-		if r.Author.Login == login {
-			return r.State
-		}
-	}
-	return ""
+	return kept
 }

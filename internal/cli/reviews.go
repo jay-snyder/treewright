@@ -51,6 +51,7 @@ const (
 	dirFlag   = "--dir"
 	styleFlag = "--style"
 	labelFlag = "--label"
+	ifDueFlag = "--if-due"
 )
 
 // reviewWindow names the scratch window a pull request's review runs in, and
@@ -61,7 +62,8 @@ func reviewTitle(number int) string  { return "review: " + strconv.Itoa(number) 
 
 func cmdReviews(env *Env, args []string) error {
 	var repoName, dir, style, label string
-	positional, err := parseArgs("reviews", args, nil, repoValues(&repoName, map[string]*string{
+	var ifDue bool
+	positional, err := parseArgs("reviews", args, map[string]*bool{ifDueFlag: &ifDue}, repoValues(&repoName, map[string]*string{
 		"-d": &dir, dirFlag: &dir, styleFlag: &style, labelFlag: &label,
 	}), 2)
 	if err != nil {
@@ -75,12 +77,15 @@ func cmdReviews(env *Env, args []string) error {
 		if extra := given(styleFlag, labelFlag); len(extra) > 0 {
 			return usageErrorf("reviews", "%s is for %q, which draws the pill", extra[0], "reviews segment")
 		}
+		if ifDue {
+			return usageErrorf("reviews", "%s is for %q", ifDueFlag, "reviews refresh")
+		}
 		if repoName != "" && dir != "" {
 			return usageErrorf("reviews", "name the repository with %s or %s, not both", repoFlag, dirFlag)
 		}
 		return pickReview(env, repoName, dir)
 	case reviewsSegment:
-		if extra := given(repoFlag); len(extra) > 0 {
+		if extra := given(repoFlag, ifDueFlag); len(extra) > 0 {
 			return usageErrorf("reviews", "%s takes %s, the pane's directory — a status line knows that, not a config name", sub, dirFlag)
 		}
 		if at(positional, 1) != "" {
@@ -99,18 +104,18 @@ func cmdReviews(env *Env, args []string) error {
 		}
 		return drawPill(env, dir, style, label)
 	case reviewsClick:
-		if extra := given(repoFlag, styleFlag, labelFlag); len(extra) > 0 {
+		if extra := given(repoFlag, styleFlag, labelFlag, ifDueFlag); len(extra) > 0 {
 			return usageErrorf("reviews", "%s takes only %s and the range that was clicked", sub, dirFlag)
 		}
 		return openClicked(env, dir, at(positional, 1))
 	case reviewsRefresh:
 		if extra := given(repoFlag, "-d", dirFlag, styleFlag, labelFlag); len(extra) > 0 {
-			return usageErrorf("reviews", "%s takes no flags — it asks about every repository at once", sub)
+			return usageErrorf("reviews", "%s takes only %s — it asks about every repository at once", sub, ifDueFlag)
 		}
 		if at(positional, 1) != "" {
 			return usageErrorf("reviews", "unexpected argument %q", at(positional, 1))
 		}
-		return refreshReviews(env)
+		return refreshReviews(env, ifDue)
 	default:
 		return usageErrorf("reviews", "no sub-command %q (have: %s)", sub, strings.Join(reviewsSubcommands, ", "))
 	}
@@ -185,11 +190,11 @@ func githubRepo(cfg *config.Config) string {
 // drawPill prints the status-line pill for the repository dir is in.
 //
 // tmux runs it every status-interval for every attached client, so it reads
-// the cache and asks git one question, and touches the network never: a cache
-// older than reviews.MaxAge has a refresh started beside it, in the
-// background, and the pill is drawn from what is there. Whatever goes wrong it
-// prints nothing — a status line has nowhere to show an error — and the
-// refresh records its own failures for the picker and doctor.
+// the cache and asks git one question, and touches the network never: when an
+// automatic refresh is due it is started beside it, in the background, and the
+// pill is drawn from what is there. Whatever goes wrong it prints nothing — a
+// status line has nowhere to show an error — and the refresh records its own
+// failures for the picker and doctor.
 func drawPill(env *Env, dir, style, label string) error {
 	dir = orHere(dir)
 	cacheDir := reviews.Dir()
@@ -217,17 +222,23 @@ func orHere(dir string) string {
 	return wd
 }
 
-// refreshIfDue starts a refresh in the background when the cache is older than
-// reviews.MaxAge and no refresh is already running.
+// refreshIfDue starts a refresh in the background when the record says one is
+// due — reviews.MaxAge after the last started, longer while they are failing —
+// and none is already running. It is every automatic path to GitHub: the
+// segment's, and the picker's beside a cache it shows as it is.
+//
+// Asked here so that a status line redrawing every few seconds starts no
+// process at all between refreshes, and asked again by the refresh it starts,
+// under the lock — see fetchReviews.
 func refreshIfDue(cacheDir string, cache reviews.Cache) {
-	if cache.Fresh(time.Now()) || reviews.Locked(cacheDir) {
+	if reviews.Locked(cacheDir) || !reviews.LoadRecord(cacheDir).Due(cache.Fetched, time.Now()) {
 		return
 	}
 	startRefresh()
 }
 
-// startRefresh runs `treewright reviews refresh` detached, so it outlives the
-// status-line job that started it.
+// startRefresh runs `treewright reviews refresh --if-due` detached, so it
+// outlives the status-line job that started it.
 //
 // The binary by its own path, as the popup is reached: the job runs in the
 // tmux server's environment, which found treewright once already and need not
@@ -240,7 +251,7 @@ func startRefresh() {
 	if err != nil {
 		return
 	}
-	cmd := exec.Command(self, reviewsCommand, reviewsRefresh)
+	cmd := exec.Command(self, reviewsCommand, reviewsRefresh, ifDueFlag)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return
@@ -275,20 +286,32 @@ func openClicked(env *Env, dir, rangeName string) error {
 
 // ---- refreshing ------------------------------------------------------------
 
-// refreshReviews asks GitHub now and rewrites the cache, saying what it found.
+// errNotDue is a refresh asked for with --if-due before one was.
+var errNotDue = errors.New("no refresh is due yet")
+
+// refreshReviews asks GitHub and rewrites the cache, saying what it found.
 //
-// It is what the segment starts in the background, and what a person types to
-// see why the pill is not changing. Either way a failure is recorded beside the
-// cache before it is returned, so a refresh nobody waited for still has its
-// failure read by somebody: the picker and doctor both report it.
-func refreshReviews(env *Env) error {
-	pulls, err := fetchReviews(reviews.Dir())
-	if errors.Is(err, reviews.ErrLocked) {
+// Typed, it asks now: a person asking is a request, not a retry, whatever the
+// failures before it. With --if-due it asks only when an automatic refresh is
+// due, which is how the segment and the picker start it — the one difference
+// between a refresh somebody wanted and one a status line wanted. Either way a
+// failure is recorded beside the cache before it is returned, so a refresh
+// nobody waited for still has its failure read by somebody: the picker and
+// doctor both report it.
+func refreshReviews(env *Env, ifDue bool) error {
+	cacheDir := reviews.Dir()
+	pulls, err := fetchReviews(cacheDir, ifDue)
+	switch {
+	case errors.Is(err, reviews.ErrLocked):
 		env.progressf("a refresh is already running\nits answer lands in the cache when it finishes")
 		return nil
-	}
-	if err != nil {
-		return err
+	case errors.Is(err, errNotDue):
+		env.progressf("no refresh is due yet%s%s",
+			asFields(field(nextTryLabel, nextTry(cacheDir, time.Now()))),
+			under("drop "+ifDueFlag+" to ask GitHub now"))
+		return nil
+	case err != nil:
+		return refreshFailed(cacheDir, err)
 	}
 	repos := map[string]bool{}
 	for _, p := range pulls {
@@ -299,18 +322,36 @@ func refreshReviews(env *Env) error {
 	return nil
 }
 
-// fetchReviews is the refresh itself: the lock, the queries, and the cache
-// written whole or not at all. A failure leaves the previous cache as it was
-// and is recorded; a success clears the record.
-func fetchReviews(cacheDir string) ([]reviews.Pull, error) {
+// fetchReviews is the refresh itself: the lock, the record, the query, and the
+// cache written whole or not at all. A failure leaves the previous cache as it
+// was and is recorded; a success ends the run of failures.
+//
+// An automatic refresh asks whether it is due again once it holds the lock.
+// Three status lines that noticed at the same redraw start three of these; the
+// first takes the lock, and the others find it taken — unless the first failed
+// fast enough, offline, to have let it go before they looked. Asking again here
+// is what makes "no automatic refresh starts within its interval of the last"
+// hold, rather than merely be likely.
+//
+// The start is recorded before GitHub is asked anything, and a start that
+// cannot be recorded stops the refresh: one whose failure would leave no trace
+// to be spaced by is how the status line came to retry every few seconds.
+func fetchReviews(cacheDir string, ifDue bool) ([]reviews.Pull, error) {
 	release, err := reviews.Lock(cacheDir)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
+	now := time.Now()
+	if ifDue && !reviews.LoadRecord(cacheDir).Due(reviews.Load(cacheDir).Fetched, now) {
+		return nil, errNotDue
+	}
+	if err := reviews.RecordStart(cacheDir, now); err != nil {
+		return nil, err
+	}
 	recorded := func(err error) error {
-		_ = reviews.RecordFailure(cacheDir, err.Error())
+		_ = reviews.RecordFailure(cacheDir, err.Error(), time.Now())
 		return err
 	}
 	gh, err := reviews.GH()
@@ -324,8 +365,59 @@ func fetchReviews(cacheDir string) ([]reviews.Pull, error) {
 	if err := reviews.Save(cacheDir, reviews.Cache{Fetched: time.Now(), Pulls: pulls}); err != nil {
 		return nil, recorded(err)
 	}
-	reviews.ClearFailure(cacheDir)
+	_ = reviews.RecordSuccess(cacheDir)
 	return pulls, nil
+}
+
+// refreshFailed is what a refresh somebody asked for says when it fails: the
+// failure as it came, or, when GitHub said it was a rate limit, that — plainly,
+// since "HTTP 403" reads as a permissions problem — with when the automatic
+// refresh will next try, and why not to beat it to it.
+func refreshFailed(cacheDir string, err error) error {
+	if !reviews.RateLimited(err.Error()) {
+		return err
+	}
+	return fmt.Errorf("the refresh was rate-limited by GitHub%s%s", asFields(
+		field("failure", err.Error()),
+		field(nextTryLabel, nextTry(cacheDir, time.Now())),
+	), under("asking again before then can extend the limit"))
+}
+
+// nextTryLabel labels the field saying when the next automatic refresh is. It
+// is the widest label in every message that carries one, so the room left for
+// a failure beside it is measured from it — see oneLine.
+const nextTryLabel = "next try"
+
+// nextTry is when the next automatic refresh is, and why it waits that long
+// when it is waiting longer than usual — for a person wondering whether the
+// plugin is hammering GitHub, which is the first thing a failure makes them
+// wonder.
+func nextTry(cacheDir string, now time.Time) string {
+	rec := reviews.LoadRecord(cacheDir)
+	next := rec.Next(reviews.Load(cacheDir).Fetched)
+	if !next.After(now) {
+		return "now"
+	}
+	when := "in " + ago(toItsUnit(next.Sub(now)))
+	switch {
+	case rec.RateLimited:
+		return when + ", waiting out the rate limit"
+	case rec.Failures > 1:
+		return fmt.Sprintf("%s, after %d failures in a row", when, rec.Failures)
+	default:
+		return when
+	}
+}
+
+// toItsUnit rounds a wait to the unit ago will name it in, so twenty-nine
+// minutes and fifty seconds reads as thirty minutes rather than twenty-nine:
+// ago cuts the rest off, which for a time past is the right way round and for
+// one to come is not.
+func toItsUnit(d time.Duration) time.Duration {
+	if d < time.Minute {
+		return d.Round(time.Second)
+	}
+	return d.Round(time.Minute)
 }
 
 // waitForRefresh waits for a refresh another process is running, for a picker
@@ -346,9 +438,9 @@ func waitForRefresh(cacheDir string) {
 // It reads the cache, as the pill does, and asks GitHub itself only when the
 // cache has never been written — somebody who bound the key and never placed
 // the pill would otherwise have nothing to pick from, ever. A cache that is
-// merely old is shown as it is, a refresh started beside it: with the pill in
-// place it is minutes old at worst, and a popup that waited on four searches
-// every time would be a popup nobody opened twice.
+// merely old is shown as it is, with a refresh started beside it when one is
+// due: with the pill in place it is minutes old at worst, and a popup that
+// waited on GitHub every time would be a popup nobody opened twice.
 func pickReview(env *Env, repoName, dir string) error {
 	cfg, err := reviewsRepository(repoName, dir)
 	if err != nil {
@@ -363,14 +455,8 @@ func pickReview(env *Env, repoName, dir string) error {
 	cacheDir := reviews.Dir()
 	cache := reviews.Load(cacheDir)
 	if cache.Fetched.IsZero() {
-		if reviews.Locked(cacheDir) {
-			env.progressf("waiting for GitHub — a refresh is already running")
-			waitForRefresh(cacheDir)
-		} else {
-			env.progressf("asking GitHub for the pull requests waiting on you")
-			if _, err := fetchReviews(cacheDir); err != nil && !errors.Is(err, reviews.ErrLocked) {
-				return err
-			}
+		if err := firstFetch(env, cacheDir); err != nil {
+			return err
 		}
 		cache = reviews.Load(cacheDir)
 	} else {
@@ -401,6 +487,35 @@ func pickReview(env *Env, repoName, dir string) error {
 	return reviewInWindow(env, cfg, repoName, rows[idx])
 }
 
+// firstFetch fills a cache that has never been written, for a picker that has
+// nothing to show until it is: by waiting for a refresh already running, or by
+// asking GitHub itself.
+//
+// Asked by a person, so it goes ahead whatever failed before — except a rate
+// limit that has not been waited out. The pill's refreshes are holding off for
+// it, and a picker opened, closed and opened again while the list is empty
+// would be the same retry loop by hand, each try extending the limit it is
+// waiting on. `reviews refresh` is still there for a person set on asking.
+func firstFetch(env *Env, cacheDir string) error {
+	now := time.Now()
+	if rec := reviews.LoadRecord(cacheDir); rec.RateLimited && !rec.Due(time.Time{}, now) {
+		return fmt.Errorf("nothing is cached yet, and the last refresh was rate-limited by GitHub%s", asFields(
+			field("failure", oneLine(env, errorPrefix, rec.Why)),
+			field(nextTryLabel, nextTry(cacheDir, now)),
+		))
+	}
+	if reviews.Locked(cacheDir) {
+		env.progressf("waiting for GitHub — a refresh is already running")
+		waitForRefresh(cacheDir)
+		return nil
+	}
+	env.progressf("asking GitHub for the pull requests waiting on you")
+	if _, err := fetchReviews(cacheDir, false); err != nil && !errors.Is(err, reviews.ErrLocked) {
+		return refreshFailed(cacheDir, err)
+	}
+	return nil
+}
+
 // reviewsRepository is the repository the picker is about: the one named, or
 // the one the directory is in, matched exactly.
 func reviewsRepository(repoName, dir string) (*config.Config, error) {
@@ -416,21 +531,42 @@ func reviewsRepository(repoName, dir string) (*config.Config, error) {
 }
 
 // warnIfRefreshFailed says the list is stale, and why, when the last refresh
-// failed. Said by the picker because somebody opened it and is reading; the
+// failed — and when the next automatic one will try, so that a person reading
+// it knows the failure is being waited out rather than retried at every
+// redraw. Said by the picker because somebody opened it and is reading; the
 // pill, which nobody asked anything of, says nothing.
 func warnIfRefreshFailed(env *Env, cacheDir string, cache reviews.Cache) {
-	why, _, failed := reviews.LastFailure(cacheDir)
-	if !failed {
+	rec := reviews.LoadRecord(cacheDir)
+	if !rec.Failing() {
 		return
 	}
 	when := "never fetched"
 	if !cache.Fetched.IsZero() {
 		when = "fetched " + ago(time.Since(cache.Fetched)) + " ago"
 	}
-	env.warnf("the last refresh failed, so this list is old%s", asFields(
+	headline := "the last refresh failed, so this list is old"
+	if rec.RateLimited {
+		headline = "the last refresh was rate-limited by GitHub, so this list is old"
+	}
+	env.warnf("%s%s", headline, asFields(
 		field("list", when),
-		field("failure", why),
+		field("failure", oneLine(env, warningPrefix, rec.Why)),
+		field(nextTryLabel, nextTry(cacheDir, time.Now())),
 	))
+}
+
+// oneLine cuts a failure to the columns left for it in a message written under
+// prefix, when the terminal's width is known. gh's sentence about a secondary
+// rate limit runs to three hundred columns, and wrapped over three lines of a
+// popup it pushes the table the popup was sized for off the top. The whole of
+// it is in doctor's report.
+func oneLine(env *Env, prefix, why string) string {
+	const floor = 20 // a failure cut shorter than this says nothing
+	width := ui.Width(env.Stderr)
+	if width == 0 {
+		return why
+	}
+	return cut(why, max(width-len(prefix)-len(nextTryLabel+fieldGap), floor))
 }
 
 // holdThePopup keeps a popup open on a message until a key is pressed. tmux
@@ -568,8 +704,12 @@ func reviewsPopupSize() (width, height int) {
 		emptyWidth, emptyHeight = 64, 4
 		// The picker's own prompt, which sets the floor on a short list.
 		promptCol = len("select 1-nn (Esc to cancel): ")
-		// A failed refresh's warning above the table: three lines and a gap.
-		warning = 4
+		// A failed refresh's warning above the table: four lines and a gap.
+		warning = 5
+		// What the picker says with no rows and a failure to explain: the
+		// warning, or the refusal a rate limit gets before anything is cached,
+		// whose first line is the widest.
+		failingWidth = 84
 	)
 	cfg, err := configAt("")
 	if err != nil {
@@ -577,7 +717,11 @@ func reviewsPopupSize() (width, height int) {
 	}
 	cacheDir := reviews.Dir()
 	cache := reviews.Load(cacheDir)
+	failing := reviews.LoadRecord(cacheDir).Failing()
 	rows := reviews.ForRepo(cache.Pulls, githubRepo(cfg))
+	if len(rows) == 0 && failing {
+		return failingWidth, emptyHeight + warning
+	}
 	if len(rows) == 0 {
 		return emptyWidth, emptyHeight
 	}
@@ -591,7 +735,7 @@ func reviewsPopupSize() (width, height int) {
 	width = min(max(pickerIndexWidth(len(rows))+widest, promptCol)+border, maxWidth)
 	// A header, a row each, a blank line, and the prompt.
 	height = 1 + len(rows) + 1 + 1 + border
-	if _, _, failed := reviews.LastFailure(cacheDir); failed {
+	if failing {
 		height += warning
 	}
 	return width, height
@@ -627,8 +771,15 @@ func checkReviews(r *report) {
 	}
 
 	cache := reviews.Load(cacheDir)
-	if why, at, failed := reviews.LastFailure(cacheDir); failed {
-		r.addf(levelWarn, "refresh", "the last one failed, %s ago\n%s", ago(time.Since(at)), why)
+	if rec := reviews.LoadRecord(cacheDir); rec.Failing() {
+		what := "the last one failed"
+		switch {
+		case rec.RateLimited:
+			what = "the last one was rate-limited by GitHub"
+		case rec.Failures > 1:
+			what = fmt.Sprintf("the last %d failed", rec.Failures)
+		}
+		r.addf(levelWarn, "refresh", "%s, %s ago\n%s\nnext try %s", what, ago(time.Since(rec.Failed)), rec.Why, nextTry(cacheDir, time.Now()))
 		return
 	}
 	if cache.Fetched.IsZero() {

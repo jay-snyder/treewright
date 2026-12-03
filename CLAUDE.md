@@ -210,7 +210,7 @@ and without the step a Mac gets a binary that exits 137 and prints nothing. See
 | `internal/config` | TOML loading, defaults, and which config applies. |
 | `internal/feature` | The optional behaviors' vocabulary: name, moment, summary, and the prose a generated config explains them with. |
 | `internal/cli/cmdq.go` | `cmdq`, the second plugin: `add` and the guard's question it asks of a queued command, who is asking (the agent's name off its window), the hold that shows that agent waiting and `settleHolds`, which keeps every hold in step with the queue, `wait`, `status`, `drop`, `list`, `history`, the key that opens the list, the popup's size, its `doctor` section and the briefing `session-start` gives an agent. |
-| `internal/plugin/reviews` | What the `reviews` plugin knows that is not about treewright: the `gh` queries, the cache and its lock, a remote URL's `owner/name`, ages, and the pill's tmux format. |
+| `internal/plugin/reviews` | What the `reviews` plugin knows that is not about treewright: the one GraphQL query through `gh`, the cache and its lock, the record that spaces refreshes and how long each waits, a remote URL's `owner/name`, ages, and the pill's tmux format. |
 | `internal/plugin/cmdq` | What the `cmdq` plugin knows that is not about treewright: the queue and its atomic adds, the stand-ins for hidden characters, the pseudo-terminal a command runs under (a short file per platform), and the list — its layout and view as plain functions, and the screen that reads keys and runs what Enter picks. |
 | `internal/refname` | git's branch-name rules, restated for slugs and prefixes. |
 | `internal/git` | Every git call, including merged/unpushed/dirty logic. |
@@ -796,7 +796,15 @@ binding takes `MouseDown1Status`, which stock tmux binds. Its network work runs
 only on its own commands' paths: `reviews segment` starts a background refresh
 because a person put it in their status line, and **no core command, hook or
 `doctor` ever asks GitHub anything** — doctor reads gh's login with `gh auth
-token`, which is local, and the last refresh's outcome from disk. Its state lives
+token`, which is local, and the last refresh's outcome from disk. **No automatic
+refresh starts sooner than its interval after the last one started, whatever
+became of it**: five minutes, doubling with each failure in a row to an hour,
+from half an hour for a rate limit. The start is written before GitHub is asked,
+and the check runs in the segment and again under the lock (`refresh
+--if-due`). Only what a person asked for skips it — a typed `reviews refresh`,
+and the picker filling a cache never written, which still waits out a rate
+limit. Spacing successes alone is how one failure became a search every few
+seconds until GitHub's secondary rate limit refused them. Its state lives
 under `$XDG_CACHE_HOME/treewright/<plugin>/`, or `$XDG_STATE_HOME/…` for what
 cannot be fetched again (`cmdq`'s queue), and doctor reports on a plugin only
 once that directory exists. **Only Enter in cmdq's list runs a queued command**,
