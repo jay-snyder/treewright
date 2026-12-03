@@ -241,10 +241,10 @@ flag the placeholder simply disappears; with the flag and no placeholder to
 take it, the error says where to write one.
 
 {name} is the name the window's agent answers to: the repository's config name,
-a hyphen, and the slug — cibo-eng-142 — which an agent with messaging of its
-own can reach it by. "treewright ls --json" reports it as agent_name. Because
-those names are shared by every registered repository, a slug whose name
-another repository's agent already answers to is refused.
+a hyphen, and the slug — storefront-eng-142 — which an agent with messaging of
+its own can reach it by. "treewright ls --json" reports it as agent_name.
+Because those names are shared by every registered repository, a slug whose
+name another repository's agent already answers to is refused.
 
 --repo names the repository to make the worktree in, by the name its config is
 registered under, instead of the one you are standing in. Everything follows
@@ -406,10 +406,11 @@ post the rest as further turns: that is refused, and the way through is the one
 --prompt-file takes — put the text in a file and send a line naming it.
 
 --repo reaches an agent in another repository, which is the way one agent hands
-work to another across sessions: "treewright send --repo cibo base" types at the
-agent in cibo's base window, and any of its slugs reaches a worktree. Every rule
-above holds unchanged there and matters more, since the sender cannot see the
-receiving session at all — which is exactly why the pane is printed first.
+work to another across sessions: "treewright send --repo storefront base" types
+at the agent in storefront's base window, and any of its slugs reaches a
+worktree. Every rule above holds unchanged there and matters more, since the
+sender cannot see the receiving session at all — which is exactly why the pane
+is printed first.
 
 The window you are running in is refused too. A message sent to yourself arrives
 in this session ahead of whatever you were answering, and reads afterwards as an
@@ -475,9 +476,9 @@ command, and there is no worktree to clean up afterwards.
 You name it, and the name is how everything else reaches it: "treewright send
 <name>" types at its agent, "treewright close <name>" closes it, and "treewright
 resume <name>" switches to it. Its agent answers to the repository's config
-name, a hyphen and this one — cibo-review-42 — for an agent with messaging of
-its own, and a name another registered repository's agent already answers to is
-refused. ls lists it under the base row, with the status
+name, a hyphen and this one — storefront-review-42 — for an agent with
+messaging of its own, and a name another registered repository's agent already
+answers to is refused. ls lists it under the base row, with the status
 "scratch". The name follows a slug's rules, and one already answering for
 something — a worktree, a scratch session, the base checkout — is refused,
 since those commands take any of them and could not tell two apart.

@@ -899,9 +899,9 @@ scope for the same reason.
 ### The name, and why it is that name
 
 A worktree's agent is `<config>-<slug>`, a scratch window's is
-`<config>-<scratch name>`, and the base window's is `<config>`: `cibo-eng-142`,
-`cibo-review-42`, `cibo`. What claude does with names decided the shape, and was
-read off the same sessions:
+`<config>-<scratch name>`, and the base window's is `<config>`:
+`storefront-eng-142`, `storefront-review-42`, `storefront`. What claude does
+with names decided the shape, and was read off the same sessions:
 
 - **`--name` sets the address** (`nameSource: "user"` in
   `~/.claude/sessions/<pid>.json`). Without it claude names a session after its
@@ -913,8 +913,8 @@ read off the same sessions:
   treewright can predict the address to the character.
 - **An exact name wins over a longer one it is a prefix of.** With `tw-probe`
   and `tw-probe-one` both live, sending to `tw-probe` reached `tw-probe`; a bare
-  prefix that matches nothing exactly fails and lists the candidates. So `cibo`
-  is safe beside `cibo-eng-142`.
+  prefix that matches nothing exactly fails and lists the candidates. So
+  `storefront` is safe beside `storefront-eng-142`.
 - **Two live sessions under one name do not fail closed.** The send went to the
   one the sender had already talked to, with only a note. So treewright must
   never give one name twice — see the collision rule below.
@@ -976,10 +976,10 @@ this cannot stop, and `new` refuses every one after it.
 
 Separators that could not collide were considered and rejected, though not
 tested. `/` is the only character barred from both config names and slugs, but
-`@cibo/eng-142` reads as a file mention in claude's prompt, and `<repo>/<slug>`
-is ruled out of treewright's vocabulary already — see "A repository is named by
-`--repo`" in `CLAUDE.md`. `:` is barred from slugs only, and `@server:resource`
-is how an MCP resource is written.
+`@storefront/eng-142` reads as a file mention in claude's prompt, and
+`<repo>/<slug>` is ruled out of treewright's vocabulary already — see "A
+repository is named by `--repo`" in `CLAUDE.md`. `:` is barred from slugs only,
+and `@server:resource` is how an MCP resource is written.
 
 ### Native where there is a name, `send` where there is not
 

@@ -38,15 +38,15 @@ func TestPopupSizeCoversTheTable(t *testing.T) {
 				// A long slug, the longest status, and a window in another session,
 				// which is the widest that column is spelled.
 				{
-					Worktree: git.Worktree{Slug: "eng-1675-cold-start-checklist-boost", Dir: "/wt/a"},
+					Worktree: git.Worktree{Slug: "eng-2377-saved-card-expiry-reminder", Dir: "/wt/a"},
 					Status:   git.StatusUnpushed, Unpushed: 123, Compared: true, Ahead: 999, Behind: 999,
 				},
 				{
-					Worktree: git.Worktree{Slug: "eng-1557-migrate-api-eb-to-ecs", Dir: "/wt/b"},
+					Worktree: git.Worktree{Slug: "eng-2362-split-tender-checkout", Dir: "/wt/b"},
 					Status:   git.StatusDirty, DirtyFiles: 42, Compared: true,
 				},
 			},
-			window: tmux.Window{ID: "@1", Session: "another-session", Name: "eng-1675"},
+			window: tmux.Window{ID: "@1", Session: "another-session", Name: "eng-2377"},
 		},
 		{
 			name:  "one short slug, where the prompt is the widest line",
@@ -57,10 +57,10 @@ func TestPopupSizeCoversTheTable(t *testing.T) {
 			// estimate has to grow exactly when the table does.
 			name: "an agent state adds its column",
 			infos: []git.Info{{
-				Worktree: git.Worktree{Slug: "eng-1675-cold-start-checklist-boost", Dir: "/wt/a"},
+				Worktree: git.Worktree{Slug: "eng-2377-saved-card-expiry-reminder", Dir: "/wt/a"},
 				Status:   git.StatusActive, Compared: true,
 			}},
-			window: tmux.Window{ID: "@1", Session: "another-session", Name: "eng-1675", State: "working"},
+			window: tmux.Window{ID: "@1", Session: "another-session", Name: "eng-2377", State: "working"},
 		},
 		{
 			// The widest the WINDOW column itself gets: a repository naming work
@@ -148,9 +148,9 @@ func TestPopupSizeCoversTheTable(t *testing.T) {
 func TestPopupSizeBeatsAPercentage(t *testing.T) {
 	infos := []git.Info{
 		{Worktree: git.Worktree{Branch: "staging", Dir: "/wt/main"}, Status: git.StatusBase},
-		{Worktree: git.Worktree{Slug: "eng-1557-migrate-api-eb-to-ecs", Dir: "/wt/a"}},
-		{Worktree: git.Worktree{Slug: "eng-1646-app-landing-page-redesign", Dir: "/wt/b"}},
-		{Worktree: git.Worktree{Slug: "eng-1675-cold-start-checklist-boost", Dir: "/wt/c"}},
+		{Worktree: git.Worktree{Slug: "eng-2362-split-tender-checkout", Dir: "/wt/a"}},
+		{Worktree: git.Worktree{Slug: "eng-2351-checkout-summary-redesign", Dir: "/wt/b"}},
+		{Worktree: git.Worktree{Slug: "eng-2377-saved-card-expiry-reminder", Dir: "/wt/c"}},
 	}
 	w, h := popupSize(listing(infos, nil, nil))
 

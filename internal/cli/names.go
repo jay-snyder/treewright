@@ -35,14 +35,15 @@ import (
 // older command, is running one that was called something else.
 //
 // The scheme is the repository's config name, then a hyphen and the slug or the
-// scratch name — `cibo-eng-142`, `cibo-review-42` — and the config name alone for
-// the base window. Names are kept exactly as given, so treewright can predict
-// the address to the character; an exact name wins over a longer one it is a
-// prefix of, so bare `cibo` is safe beside `cibo-eng-142`; and it is the shape
-// the agent would have derived itself from a worktree's directory, minus the
-// random tail. Within one repository two names never collide, since slugs and
-// scratch names already share one namespace there. Across two they can, and
-// refuseAgentNameTaken is why that is refused rather than lived with.
+// scratch name — `storefront-eng-142`, `storefront-review-42` — and the config
+// name alone for the base window. Names are kept exactly as given, so
+// treewright can predict the address to the character; an exact name wins over
+// a longer one it is a prefix of, so bare `storefront` is safe beside
+// `storefront-eng-142`; and it is the shape the agent would have derived itself
+// from a worktree's directory, minus the random tail. Within one repository two
+// names never collide, since slugs and scratch names already share one
+// namespace there. Across two they can, and refuseAgentNameTaken is why that is
+// refused rather than lived with.
 
 // agentName is the name treewright gives the agent in a worktree's window or a
 // scratch window: the repository's config name, a hyphen, and the slug or the
@@ -54,7 +55,7 @@ func agentName(cfg *config.Config, name string) string { return cfg.Name + "-" +
 //
 // A function of its own rather than agentName given "base", because a worktree
 // may be called base — it loses the short spelling to the checkout and keeps its
-// own — and its agent is `cibo-base`, which is not the base window's.
+// own — and its agent is `storefront-base`, which is not the base window's.
 func baseAgentName(cfg *config.Config) string { return cfg.Name }
 
 // agentName is the name the agent for this choice is launched under.
@@ -157,9 +158,10 @@ func messageRoute(env *Env, cfg *config.Config, w tmux.Window, name string) stri
 // so the registry is read once and nothing past it is asked of most configs.
 //
 // The separators that could never collide were the alternative. `/` is the one
-// character barred from both a config name and a slug, and `cibo/eng-142` reads
-// as a file mention in the agent's prompt — and is the `<repo>/<slug>` shape
-// treewright has already ruled out of its own vocabulary. `:` is barred from
+// character barred from both a config name and a slug, and
+// `storefront/eng-142` reads as a file mention in the agent's prompt — and is
+// the `<repo>/<slug>` shape treewright has already ruled out of its own
+// vocabulary. `:` is barred from
 // slugs only, and `server:resource` is what MCP resources look like.
 //
 // The base window's own name is never refused, since there is no other name for

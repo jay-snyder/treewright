@@ -26,16 +26,16 @@ branch and path, under the slug you meant for somewhere else.
 
 So name it whenever the work is not for the repository you are standing in:
 
-    treewright new --repo cibo eng-142-null-user --prompt "..."
+    treewright new --repo storefront eng-142-null-user --prompt "..."
 
 `--repo <name>` takes the name the repository is registered under, which is the
 `config:` line `treewright ls` reports and what `treewright doctor` lists. It
 works on every command — `new`, `scratch`, `resume`, `send`, `rm`, `close`,
 `cd`, `ls`, `prune`, `base`, `attach`, `restore`, `config`, `refresh` — and the
-commands
-whose only argument is a repository also take it as a bare positional, so
-`treewright ls cibo` and `treewright ls --repo cibo` are the same request.
-Naming it twice is a usage error rather than a precedence rule.
+commands whose only argument is a repository also take it as a bare
+positional, so `treewright ls storefront` and `treewright ls --repo storefront`
+are the same request. Naming it twice is a usage error rather than a
+precedence rule.
 
 Passing `--repo` for the repository you are already in is harmless and reads
 better than relying on where you happen to be standing, so prefer it in any
@@ -156,10 +156,10 @@ stands — under Continue or hand work onward — is the only route left.
   Without it the window is named after a ticket key found in the slug, or after
   the slug cut to fifteen characters. Leave it off unless you have a reason —
   and never name a window after another repository. A session is one per
-  repository, so a window called `cibo` sitting in this repository's session
-  tells whoever reads the window list that cibo's work is here. treewright
-  warns when a name collides with a registered repository; the warning is worth
-  acting on rather than passing.
+  repository, so a window called `storefront` sitting in this repository's
+  session tells whoever reads the window list that storefront's work is here.
+  treewright warns when a name collides with a registered repository; the
+  warning is worth acting on rather than passing.
 - A branch that already exists — a colleague's pull request after fetching —
   is checked out rather than recreated, so this is also how work is picked up.
 
@@ -252,11 +252,11 @@ tripwire under Start a piece of work holds unchanged.
 and is how everything else reaches it: `treewright close retry-loop`,
 `treewright resume retry-loop` to switch to it, and its agent answers to the
 repository's name and this one — the `agent_name` its row reports, such as
-`cibo-retry-loop` — for `SendMessage`. `review-36` and `ci-watch` tell whoever
-reads the window list what each window is for; `ask2` tells them nothing. A
-name already answering for something — a worktree's slug, an open scratch
-window, `base` or the base branch — is refused, since those commands take any
-of them.
+`storefront-retry-loop` — for `SendMessage`. `review-36` and `ci-watch` tell
+whoever reads the window list what each window is for; `ask2` tells them
+nothing. A name already answering for something — a worktree's slug, an open
+scratch window, `base` or the base branch — is refused, since those commands
+take any of them.
 
 Unlike `base`, which always means the one base window, `scratch` opens a new
 window. `--prompt`, `--prompt-file`, `--repo` and a third positional that
@@ -321,7 +321,7 @@ agent standing there.
 **An agent already running is reached with `SendMessage`, to its
 `agent_name`** from `treewright ls --json`:
 
-    SendMessage to "cibo-eng-142": "read /tmp/eng-142-review.md and address the comments in it"
+    SendMessage to "storefront-eng-142": "read /tmp/eng-142-review.md and address the comments in it"
 
 Check `ListAgents` first. A name it does not list has no live session behind
 it — the window closed, or the agent in it exited — and `treewright resume` is
@@ -374,11 +374,11 @@ anything would be lost, so `close` refuses until the agent has run
 the agent still stands somewhere it can run a command, the way you reach any
 agent — `SendMessage` to its `agent_name`, with `notify_when_idle: true`:
 
-    SendMessage to "cibo-eng-142": "your window is about to be closed: if nothing in it would be lost, run treewright yield"
+    SendMessage to "storefront-eng-142": "your window is about to be closed: if nothing in it would be lost, run treewright yield"
 
 and `send` where its `agent_name` is empty:
 
-    treewright send --repo cibo eng-142 "your window is about to be closed: if nothing in it would be lost, run treewright yield"
+    treewright send --repo storefront eng-142 "your window is about to be closed: if nothing in it would be lost, run treewright yield"
 
 Then wait for its reply or the idle notice — with `send`, for its row's
 `agent_state` to read `done`, or `waiting` with `agent_hold` set — and read
@@ -399,7 +399,7 @@ Removal leaves the work's tmux window open on a directory that no longer
 exists, and with no tty on this end treewright names the command that closes
 each one rather than asking:
 
-    treewright close --repo cibo eng-142
+    treewright close --repo storefront eng-142
 
 **Slugs collide across repositories.** Two pieces of work called `fix` in two
 repositories is the ordinary case, and by the time this window needs closing

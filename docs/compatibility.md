@@ -105,10 +105,10 @@ optional `[repo]` positional keep it, unchanged, as the shorthand they have
 always had. No existing invocation means anything different than it did.
 
 That last clause is the part worth recording, because the alternative would not
-have passed. A qualified target — `tw rm cibo/eng-1` — collides with the branch
-prefixes those commands already strip, so what `tw rm feature/eng-1` meant
-would have started depending on the contents of the registry rather than on
-anything in the repository being acted on. Registering a config named after
+have passed. A qualified target — `tw rm storefront/eng-1` — collides with the
+branch prefixes those commands already strip, so what `tw rm feature/eng-1`
+meant would have started depending on the contents of the registry rather than
+on anything in the repository being acted on. Registering a config named after
 somebody's branch prefix would then change, silently, which repository a
 deletion lands in. That is a strong-tier break dressed as a feature, with no
 version bump anywhere near it, and it is why the addressing is a flag. See

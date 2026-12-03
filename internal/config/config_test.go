@@ -64,7 +64,7 @@ func TestLoadReadsEveryField(t *testing.T) {
 main_dir       = "/tmp/repo"
 base_branch    = "staging"
 branch_prefix  = "alice/"
-carry_files    = ["apps/api/.env", "aws/config"]
+carry_files    = ["apps/api/.env", "config/local.yaml"]
 command        = "codex"
 resume_command = "codex resume"
 post_create    = "npm install"
@@ -89,7 +89,7 @@ tmux_session   = "work"
 	if c.ResumeCommand != "codex resume" {
 		t.Errorf("ResumeCommand = %q, want %q", c.ResumeCommand, "codex resume")
 	}
-	if got := strings.Join(c.CarryFiles, ","); got != "apps/api/.env,aws/config" {
+	if got := strings.Join(c.CarryFiles, ","); got != "apps/api/.env,config/local.yaml" {
 		t.Errorf("CarryFiles = %q", got)
 	}
 }

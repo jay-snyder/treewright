@@ -335,7 +335,7 @@ func TestTheGuardNamesALongCommandWithoutRepeatingIt(t *testing.T) {
 // so a cut that only kept the front would keep only the path — which the
 // message prints in full on the next line anyway — and drop the verb.
 func TestALongCallKeepsBothItsEnds(t *testing.T) {
-	deep := "/private/var/folders/df/djsxfhc17x95674wsm_g8s980000gn/T/" +
+	deep := "/private/var/folders/xx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/T/" +
 		"TestTheGuardsRefusalNamesTheWayOn3954581900/001/a-really-quite-deeply-nested/repo-alpha"
 	call := "git -C " + deep + " commit -m 'fix the null user'"
 
