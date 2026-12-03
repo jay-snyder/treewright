@@ -28,10 +28,11 @@ import (
 // from. docs/plugins.md is the design, and the rules every plugin is held to.
 //
 // This file is the half of the plugin that asks treewright: who is asking (the
-// agent's name, off its window), which key opens the list, whether the guard
-// would let the command through, the popup's size and doctor's report.
-// internal/plugin/cmdq is the half that keeps the queue and runs what is in
-// it, and knows nothing about worktrees or windows.
+// agent's name, off its window), the hold that shows that agent waiting on the
+// person, which key opens the list, whether the guard would let the command
+// through, the popup's size and doctor's report. internal/plugin/cmdq is the
+// half that keeps the queue and runs what is in it, and knows nothing about
+// worktrees or windows.
 
 // Sub-commands of cmdq. The bare command is the list, which is what a person
 // types and what the popup runs; these are what an agent runs.
@@ -201,9 +202,12 @@ func queueCommand(env *Env, store cmdq.Store, r queueRequest) error {
 	if err != nil {
 		return err
 	}
+	// The window add runs in, asked once for both the things it answers: who
+	// the list says asked, and which window to hold. Zero outside one.
+	caller, _ := tmux.CallersWindow()
 	from := cmdq.OneLine(r.from)
 	if !r.fromGiven {
-		from = askedBy(here)
+		from = askedBy(caller, here)
 	} else if from == "" {
 		return usageErrorf(cmdqCommand, "%s is empty", fromFlag)
 	}
@@ -213,9 +217,20 @@ func queueCommand(env *Env, store cmdq.Store, r queueRequest) error {
 		return ErrSilent
 	}
 
-	id, err := store.Add(cmdq.Request{Command: command, From: from, Why: why, Dir: dir}, time.Now)
+	request := cmdq.Request{Command: command, From: from, Why: why, Dir: dir}
+	if caller.Stamped() {
+		request.Window, request.Agent = caller.ID, caller.Agent
+	}
+	id, err := store.Add(request, time.Now)
 	if err != nil {
 		return fmt.Errorf("could not queue the command: %w", err)
+	}
+	// After the entry is written, never before: a list opening in between
+	// settles every hold against the queue, and would lift one no entry named.
+	if caller.Stamped() {
+		if pending, err := store.Pending(); err == nil {
+			settleHold(caller, pending)
+		}
 	}
 	fmt.Fprintln(env.Stdout, id)
 	env.progressf("queued for the person to run — tell them it is waiting%s", asFields(
@@ -267,9 +282,10 @@ func runsIn(cwd, here string) (string, error) {
 //
 // Outside a window with a name, the registered repository's config name, and
 // outside a registered repository the checkout's folder, or the directory's.
-func askedBy(here string) string {
-	if w, ok := tmux.CallersWindow(); ok && w.Agent != "" {
-		return cmdq.OneLine(w.Agent)
+// caller is the window add runs in, zero outside one.
+func askedBy(caller tmux.Window, here string) string {
+	if caller.Agent != "" {
+		return cmdq.OneLine(caller.Agent)
 	}
 	if cfg, err := configAt(here); err == nil {
 		return cfg.Name
@@ -323,6 +339,87 @@ func cmdqKeys() string {
 	return keystroke(canonicalName, " "+cmdqCommand)
 }
 
+// ---- the hold ----------------------------------------------------------------
+
+// An agent that queues a command and ends its turn is blocked on the person,
+// and its Stop hook says `done`, because a hook cannot know better. So add
+// holds the window it runs in: while any entry asked from that window is on
+// the list, a `done` there shows as `waiting`, with the marker on the name.
+// docs/plugins.md, "The asking agent's window shows it waiting", has the
+// decisions and the alternatives they beat.
+//
+// Only add makes a hold, and only on the window it runs in, which treewright
+// opened. Everything else here lifts holds or recounts them. The hold is core's
+// — a window option, written through internal/tmux — and core never looks in
+// the queue: the plugin settles each hold against the queue from its own
+// commands, at every moment the queue changes under one of them.
+
+// holdLine is what a hold says to a person: how many commands are queued for
+// them, from the window it is on. Prose, and promised as prose: what is
+// promised is that the hold is set.
+func holdLine(n int) string {
+	if n == 1 {
+		return "a command queued for you"
+	}
+	return strconv.Itoa(n) + " commands queued for you"
+}
+
+// settleHolds settles every hold on the server against the queue: lifts each
+// one that no entry still waiting accounts for, and recounts the rest.
+//
+// It starts from the windows that carry a hold, never from the windows the
+// entries name, which is what keeps it from writing to a window that is not
+// the one that asked: a window that has closed is not there to be found, and
+// one that never held anything is never touched. It never makes a hold either,
+// only lifts or recounts one, so it is safe to run as often as the queue might
+// have changed: as the list opens and after each change it makes, in drop, and
+// in wait as it returns — the last being what repairs a release that was missed
+// anywhere else, since wait runs in the asking agent's own pane, on its server.
+//
+// A queue that cannot be read lifts nothing. A hold left a little long costs a
+// `!`, where one lifted from under a command the person still owes says
+// nothing is owed.
+func settleHolds(store cmdq.Store) {
+	held := tmux.Held()
+	if len(held) == 0 {
+		return
+	}
+	pending, err := store.Pending()
+	if err != nil {
+		return
+	}
+	for _, w := range held {
+		settleHold(w, pending)
+	}
+}
+
+// settleHold puts one window's hold in step with the entries waiting: the
+// line counting them, or no hold at all when none is left.
+//
+// An entry counts for the window it names only while the agent name it
+// recorded is the one on the window now. Window ids are unique only for a
+// server's life, and come round again after a restart: an old entry naming @4
+// would otherwise keep a new @4's hold up for a command the agent there never
+// asked for. The same name is the same worktree's agent, or the same scratch
+// session's, which the person does still owe it.
+func settleHold(w tmux.Window, pending []cmdq.Entry) {
+	n := 0
+	for _, e := range pending {
+		if e.Window == w.ID && e.Agent == w.Agent {
+			n++
+		}
+	}
+	// Best-effort, as every write signal makes: a window that has closed since
+	// it was listed needs no hold, and anything that goes wrong here is put
+	// right the next time the queue changes.
+	switch {
+	case n == 0 && w.Hold != "":
+		_ = tmux.Release(w)
+	case n > 0 && holdLine(n) != w.Hold:
+		_ = tmux.Hold(w, holdLine(n))
+	}
+}
+
 // ---- wait, status, drop -------------------------------------------------------
 
 // waitTimeout reads --timeout: whole seconds, above zero.
@@ -348,6 +445,8 @@ func waitForEntry(env *Env, store cmdq.Store, id string, limit time.Duration) er
 	if _, err := store.Find(id); err != nil {
 		return noEntry(id, err)
 	}
+	// However the wait ends: see settleHolds for why here.
+	defer settleHolds(store)
 	start := time.Now()
 	for {
 		e, err := store.Find(id)
@@ -402,6 +501,7 @@ func printStatus(env *Env, store cmdq.Store, e cmdq.Entry) {
 // reports as such.
 func dropEntry(env *Env, store cmdq.Store, id string) error {
 	err := store.Retire(id, cmdq.Withdrawn, time.Now())
+	settleHolds(store)
 	if errors.Is(err, cmdq.ErrNoEntry) {
 		if e, found := store.Find(id); found == nil {
 			return fmt.Errorf("%s has already left the list%s", id, asFields(field("it was", cmdq.Describe(e, time.Now()))))
@@ -505,6 +605,7 @@ func showQueue(env *Env, store cmdq.Store) error {
 		Resized: resized,
 		Quit:    quit.Done(),
 		Color:   ui.ColorEnabled(out),
+		Changed: func() { settleHolds(store) },
 	}.Show()
 }
 
@@ -568,6 +669,12 @@ func checkCmdq(r *report) {
 //
 // The key is read from tmux when the session starts, so the agent tells the
 // person the key they actually have.
+//
+// It says what the hold does to the agent's own window, because two things the
+// agent decides depend on it: the "!" points the person at the window and not
+// at the list, so the key still has to be named; and a wait in the foreground
+// keeps the turn open, so the window would never get as far as showing
+// waiting.
 func cmdqBriefing(*config.Config) string {
 	opener := `"treewright cmdq" at a prompt`
 	if keys := cmdqKeys(); keys != "" {
@@ -596,6 +703,14 @@ queued, and the person may try again), 3 when the person dismissed it, and 4
 when it was still waiting after an hour (--timeout to change that).
 "treewright cmdq status <ID>" says the same at any time, and
 "treewright cmdq drop <ID>" withdraws one you no longer need.
+
+In a window treewright opened, your window shows waiting when your turn ends,
+with a "!" on its name, while anything you queued is still on the list: you
+are blocked on the person. It lets go as they run or dismiss what you queued,
+and drop lets go with the entry. The "!" points them at your window, not the
+list, so still tell them what you queued and how to open the list. Keep the
+wait in the background: in the foreground your turn stays open, and the
+window says working instead.
 
 A run the person stopped is a failed run too, and exits 5, but wait's first
 line says "last run stopped by the person" where a failure gives its exit

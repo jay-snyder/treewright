@@ -553,3 +553,81 @@ func TestTheListClosesWhenToldToWhileItWaits(t *testing.T) {
 	default:
 	}
 }
+
+// TestTheListSaysWhenItHasChangedTheQueue: once as it opens, and once for
+// each change it makes — a run, a dismissal, a putting back — each as it
+// happens rather than when the list closes, which is what lets core
+// keep a window's hold in step with the queue while the person is still at
+// the list.
+func TestTheListSaysWhenItHasChangedTheQueue(t *testing.T) {
+	s := newStore(t)
+	queue(t, s, "echo one")
+	queue(t, s, "echo two")
+	changes := make(chan int, 16)
+	pending := func() int {
+		entries, _ := s.Pending()
+		return len(entries)
+	}
+	keys, typing := io.Pipe()
+	t.Cleanup(func() { _ = typing.Close() })
+	out := &syncBuffer{}
+	closed := make(chan error, 1)
+	go func() {
+		closed <- Screen{
+			Store:   s,
+			Keys:    NewKeyboard(keys),
+			Out:     out,
+			Size:    func() (int, int) { return 40, 100 },
+			Every:   time.Hour,
+			Changed: func() { changes <- pending() },
+			run:     func(Run) (Result, error) { return ranFine, nil },
+		}.Show()
+	}()
+	press := func(k string) {
+		t.Helper()
+		if _, err := typing.Write([]byte(k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := func(what string, want int) {
+		t.Helper()
+		select {
+		case got := <-changes:
+			if got != want {
+				t.Errorf("%s: told of a change with %d waiting, want %d", what, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the list never said it had changed the queue", what)
+		}
+	}
+
+	next("opening", 2)
+	waitFor(t, out, "$ echo two")
+	press("\r")
+	// Before the prompt: the person may close the list from it.
+	next("a run", 1)
+	waitFor(t, out, "any key: back to the list")
+	press("x")
+	waitFor(t, out, "waiting to run · 1")
+	press("d")
+	next("a dismissal", 0)
+	press("h")
+	waitFor(t, out, "history · 2")
+	press("u")
+	next("putting back", 1)
+	press("q")
+	press("q")
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the list never closed")
+	}
+	select {
+	case got := <-changes:
+		t.Errorf("told of a change (%d waiting) that nothing made", got)
+	default:
+	}
+}

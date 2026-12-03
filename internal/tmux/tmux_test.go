@@ -53,7 +53,7 @@ func scratchPane(id, session, name, repo, scratch, worktree, dir string) string 
 // listed renders one line in paneFormat's own order: the two free-text fields at
 // the ends, the fixed ones between.
 func listed(windows int, id, session, name, repo, worktree, scratch, state, agent, dir string) string {
-	return strings.Join([]string{name, id, session, repo, worktree, scratch, state, agent, "", strconv.Itoa(windows), dir}, "\t")
+	return strings.Join([]string{name, id, session, repo, worktree, scratch, state, agent, "", "", strconv.Itoa(windows), dir}, "\t")
 }
 
 func TestParsePanes(t *testing.T) {
@@ -710,5 +710,141 @@ func TestReachesCallersServerResolvesSocketsAsTmuxDoes(t *testing.T) {
 		if got := ReachesCallersServer(tc.label, tc.socket); got != tc.want {
 			t.Errorf("ReachesCallersServer(%q, %q) = %v, want %v", tc.label, tc.socket, got, tc.want)
 		}
+	}
+}
+
+// TestTheShownStateIsWorkedOutFromTheVerbAndTheHold drives the agent-state
+// writers against a real server, which is where the state is worked out: what
+// each verb shows with and without a hold, the marker following the shown state
+// rather than the verb, and a release putting back exactly the verb the agent
+// last sent. The window's name holds the characters tmux's own command language
+// treats specially, since the marker is put on through a command if-shell reads.
+func TestTheShownStateIsWorkedOutFromTheVerbAndTheHold(t *testing.T) {
+	testenv.RequireTool(t, "tmux")
+	label := testenv.PrivateTmuxServer(t)
+	t.Setenv("TMUX", "")
+	const name = `it's a "name"; $HOME ~`
+	out, err := exec.Command("tmux", "-L", label, "-f", "/dev/null",
+		"new-session", "-d", "-s", "probe", "-n", name, "-c", "/tmp", "-P", "-F", "#{window_id}", "sleep 300").CombinedOutput()
+	if err != nil {
+		testenv.Unavailablef(t, "cannot start a tmux server here: %v\n%s", err, out)
+	}
+	w := Window{ID: strings.TrimSpace(string(out)), Name: name, Worktree: "/tmp"}
+	read := func(format string) string {
+		t.Helper()
+		got, err := run("display-message", "-p", "-t", w.ID, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	shows := func(step, state string, marked bool, hold string) {
+		t.Helper()
+		wantName := name
+		if marked {
+			wantName = WaitingMarker + name
+		}
+		if got := read("#{" + AgentStateOption + "}"); got != state {
+			t.Errorf("%s: state = %q, want %q", step, got, state)
+		}
+		if got := read("#{window_name}"); got != wantName {
+			t.Errorf("%s: name = %q, want %q", step, got, wantName)
+		}
+		if got := read("#{" + AgentHoldOption + "}"); got != hold {
+			t.Errorf("%s: hold = %q, want %q", step, got, hold)
+		}
+	}
+
+	const line = "a command queued for you"
+	steps := []struct {
+		step   string
+		do     func() error
+		state  string
+		marked bool
+		hold   string
+	}{
+		{"working", func() error { return Signal(w, "working") }, "working", false, ""},
+		{"held while working", func() error { return Hold(w, line) }, "working", false, line},
+		{"done while held", func() error { return Signal(w, "done") }, "waiting", true, line},
+		{"a new prompt while held", func() error { return Signal(w, "working") }, "working", false, line},
+		{"done again", func() error { return Signal(w, "done") }, "waiting", true, line},
+		{"recounted", func() error { return Hold(w, "2 commands queued for you") }, "waiting", true, "2 commands queued for you"},
+		{"released", func() error { return Release(w) }, "done", false, ""},
+		{"held after done", func() error { return Hold(w, line) }, "waiting", true, line},
+		{"its own waiting while held", func() error { return Signal(w, "waiting") }, "waiting", true, line},
+		{"released from its own waiting", func() error { return Release(w) }, "waiting", true, ""},
+		{"held again", func() error { return Hold(w, line) }, "waiting", true, line},
+		{"cleared", func() error { return Signal(w, "") }, "", false, ""},
+	}
+	for _, s := range steps {
+		if err := s.do(); err != nil {
+			t.Fatalf("%s: %v", s.step, err)
+		}
+		shows(s.step, s.state, s.marked, s.hold)
+	}
+	if got := read("#{" + AgentSignaledOption + "}"); got != "" {
+		t.Errorf("after clear the recorded verb is %q, want it gone with the state", got)
+	}
+
+	// A hold with a tab in it would shift every field after it in the pane
+	// listing, so it is refused rather than written.
+	if err := Hold(w, "a\tb"); err == nil {
+		t.Error("a hold with a tab in it was written")
+	}
+}
+
+// TestAWindowThatNeverSignaledIsHeldWithoutAState: a hold on a window whose
+// agent has recorded no verb — one that last signaled under a treewright from
+// before verbs were kept, or one with no hooks at all — leaves the state as it
+// was rather than working out an empty one from nothing.
+func TestAWindowThatNeverSignaledIsHeldWithoutAState(t *testing.T) {
+	testenv.RequireTool(t, "tmux")
+	label := testenv.PrivateTmuxServer(t)
+	t.Setenv("TMUX", "")
+	out, err := exec.Command("tmux", "-L", label, "-f", "/dev/null",
+		"new-session", "-d", "-s", "probe", "-n", "old", "-c", "/tmp", "-P", "-F", "#{window_id}", "sleep 300").CombinedOutput()
+	if err != nil {
+		testenv.Unavailablef(t, "cannot start a tmux server here: %v\n%s", err, out)
+	}
+	w := Window{ID: strings.TrimSpace(string(out)), Name: "old", Worktree: "/tmp"}
+	if _, err := run("set-window-option", "-t", w.ID, AgentStateOption, "working"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Hold(w, "a command queued for you"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := run("display-message", "-p", "-t", w.ID, "#{"+AgentStateOption+"}"); got != "working" {
+		t.Errorf("state = %q, want the one an older treewright left", got)
+	}
+	held := Held()
+	if len(held) != 1 || held[0].ID != w.ID || held[0].Hold != "a command queued for you" {
+		t.Errorf("Held() = %+v, want the one window with its line", held)
+	}
+	if err := Release(w); err != nil {
+		t.Fatal(err)
+	}
+	if held := Held(); len(held) != 0 {
+		t.Errorf("Held() after the release = %+v, want nothing", held)
+	}
+}
+
+// TestHeldListsAWindowOnceHoweverManyPanesItHas, and only the windows a hold
+// is on.
+func TestHeldListsAWindowOnceHoweverManyPanesItHas(t *testing.T) {
+	held := func(windows int, id, name, hold string) string {
+		return strings.Join([]string{
+			name, id, "s", "proj", "/wt/" + name, "", "done", "proj-" + name, "", hold,
+			strconv.Itoa(windows), "/wt/" + name,
+		}, "\t")
+	}
+	out := strings.Join([]string{
+		held(3, "@1", "eng-1", "a command queued for you"),
+		held(3, "@1", "eng-1", "a command queued for you"),
+		held(3, "@2", "eng-2", ""),
+		held(3, "@3", "eng-3", "2 commands queued for you"),
+	}, "\n")
+	got := parseHeld(out)
+	if len(got) != 2 || got[0].ID != "@1" || got[1].ID != "@3" || got[1].Hold != "2 commands queued for you" || got[0].Agent != "proj-eng-1" {
+		t.Errorf("parseHeld = %+v, want @1 and @3 once each, with their lines and agents", got)
 	}
 }

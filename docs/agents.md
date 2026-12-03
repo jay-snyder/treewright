@@ -77,6 +77,40 @@ like the other `@treewright_` options.
 not help; the agent's own next transition is the truth, and the protocol stays a
 one-way street — agents write, treewright displays.
 
+**A hold makes `done` read `waiting`, and changes nothing else.** An agent that
+ends its turn having queued a command for its person is blocked on them, and its
+Stop hook says `done` because a hook cannot know better. So the agent's own
+`treewright cmdq add` holds the window it runs in, as `yield` marks it, by
+setting `@treewright_agent_hold` to a line for a person. While it stands,
+`signal done` shows `waiting`, and the `!` with it. Two things that used to be
+one are kept apart for this:
+- the verb the agent last sent, recorded in `@treewright_agent_signaled`, which
+  is bookkeeping;
+- the state the window shows, in `@treewright_agent_state`, which is the verb
+  unchanged except for that one translation.
+
+Every reader of state reads the second, so a status line, the AGENT column,
+`ls --json` and the `!` agree.
+
+Under a hold:
+- `working` and the agent's own `waiting` show as themselves.
+- `done` shows `waiting`.
+- `clear` lifts the hold, since nobody is left in the window to be waiting.
+- The held-open wrapper clears the hold and the recorded verb with the rest.
+
+The plugin lifts the hold when nothing the window queued is still on the list.
+After that the window shows the recorded verb again, so an agent that signaled
+its own `waiting` in the meantime keeps it. The shown state is worked out by one
+tmux command from what is on the server, run by whichever writer last changed
+the verb or the hold, so two writers racing cannot leave an older answer on top.
+See "The asking agent's window shows it waiting" in [`plugins.md`](plugins.md)
+for the decisions and the alternatives they beat.
+
+This stays a one-way street. Core never looks in the plugin's queue: `signal`
+reads only the window's own options. The hold is a statement the agent made, by
+running a command from its own pane. Lifting it puts back exactly what the agent
+last said, so treewright still never invents a verb.
+
 **The AGENT column appears only when some window carries a state**, the same
 rule as the current-worktree marker column and for a stronger reason: for the
 user whose `command` is `nvim`, the whole feature is invisible, which is the
@@ -88,7 +122,14 @@ depend on whether anyone happens to be signaling today.
 them while the states prove whether they are enough:
 `@treewright_agent_message` for a short "why" (the permission being asked for,
 from a hook's stdin payload), and `@treewright_agent_since` for when the state
-was set ("waiting for 25m" in `ls`).
+was set ("waiting for 25m" in `ls`). The hold did not take the first, though it
+is also a "why". The two reasons last different lengths of time:
+- the agent's own reason lasts exactly as long as its own `waiting`, and its
+  next verb takes it off;
+- a hold's reason lasts across verbs, until the queue says otherwise.
+
+With both writing one option, each would erase the other's. So the hold has a
+name of its own, and the agent's reason keeps the reserved one.
 
 ### Yielding a window
 

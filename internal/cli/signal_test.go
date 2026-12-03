@@ -225,23 +225,33 @@ func agentStatesBySlug(t *testing.T, jsonOut string) map[string]string {
 // agent. A failing command's window is deliberately kept so its output stays
 // readable, and left alone it would keep the dead agent's last claim: a
 // "working" in the ls table for as long as the window sat unread, a waiting
-// marker flagging a window whose agent is gone. The wrapper's tail takes both
-// off, and it runs before the "press Enter" report — so once that is on
-// screen, the cleanup has already happened.
+// marker flagging a window whose agent is gone, a hold for a command the dead
+// agent is no longer waiting on. The wrapper's tail takes all of it off, and
+// it runs before the "press Enter" report — so once that is on screen, the
+// cleanup has already happened.
 func TestAHeldOpenWindowShedsItsAgentState(t *testing.T) {
 	requireTmux(t)
-	// The command stands in for an agent that signaled and then died: it stamps
-	// its own window and marks its own name, then fails. Targets are the pane's
-	// own, through $TMUX_PANE, exactly as the wrapper's cleanup aims its calls.
-	f := newFixture(t,
-		"command = 'tmux set-window-option -t $TMUX_PANE "+tmux.AgentStateOption+" working"+
-			" && tmux rename-window -t $TMUX_PANE !boom && exit 3'\n")
+	// The command stands in for an agent that queued a command, signaled and
+	// then died: it holds and stamps its own window and marks its own name,
+	// then fails. Targets are the pane's own, through $TMUX_PANE, exactly as
+	// the wrapper's cleanup aims its calls.
+	set := func(option, value string) string {
+		return "tmux set-window-option -t $TMUX_PANE " + option + " " + value + " && "
+	}
+	f := newFixture(t, "command = '"+set(tmux.AgentStateOption, "waiting")+set(tmux.AgentSignaledOption, "done")+
+		set(tmux.AgentHoldOption, "held")+"tmux rename-window -t $TMUX_PANE !boom && exit 3'\n")
 	f.mustRun("new", "boom")
 
 	id := heldWindowID(t, "boom")
 	waitForPane(t, id, "press Enter")
-	if got := stateOn(t, id); got != "" {
-		t.Errorf("agent state on the held window = %q, want it shed with the agent", got)
+	for option, what := range map[string]string{
+		tmux.AgentStateOption:    "agent state",
+		tmux.AgentSignaledOption: "recorded verb",
+		tmux.AgentHoldOption:     "hold",
+	} {
+		if got, _ := tmuxctl(t, "display-message", "-p", "-t", id, "#{"+option+"}"); got != "" {
+			t.Errorf("%s on the held window = %q, want it shed with the agent", what, got)
+		}
 	}
 	if got := rawNameOn(t, id); got != "boom" {
 		t.Errorf("held window's name = %q, want the waiting marker shed too", got)

@@ -19,6 +19,12 @@ import (
 // switching to a waiting window is arrival, not help, and the agent's own next
 // transition is the truth.
 //
+// What the window shows is the verb, with one translation: while the agent's
+// own `cmdq add` holds the window, a `done` shows as `waiting`, since an agent
+// that ended its turn with a command queued for its person is blocked on them.
+// The verb itself is kept beside the state, so lifting the hold shows exactly
+// what the agent last said. See "Agent state" in docs/agents.md.
+//
 // The state is a tmux window option rather than a file for the reason given on
 // the option's declaration in internal/tmux: the agent is the window's own
 // command, so the agent dying is the option evaporating, and a crashed agent
@@ -76,14 +82,24 @@ func cmdSignal(env *Env, args []string) error {
 		return nil
 	}
 
-	value := state
+	verb := state
 	if state == stateClear {
-		// Cleared is unset, not written as "" — see SetAgentState.
-		value = ""
+		// The agent leaving: the verb, the state and any hold all go, which
+		// tmux.Signal is told by a verb of nothing. A cleared state is unset
+		// rather than written as a fifth word.
+		verb = ""
 	}
 	// Best-effort from here down, in keeping with the silence above: the window
 	// was there a moment ago, and one that has closed since needs no state.
-	_ = tmux.SetAgentState(w.ID, value)
+	//
+	// The verb is recorded as sent, and the state the window shows is worked
+	// out from it beside any hold on the window, which is the one thing signal
+	// reads: a `done` while the agent's own `cmdq add` holds the window shows
+	// as `waiting`, with the marker. That reading is the window's own option,
+	// never the queue's — core consults no plugin — and the marker goes only on
+	// a window treewright opened, the name of one the user opened on a
+	// worktree's directory being theirs. See tmux.Signal.
+	_ = tmux.Signal(w, verb)
 	// A yield is current only until the agent takes on something new, and
 	// `working` is the UserPromptSubmit saying it has: whatever it said about
 	// the window answered for the work it had then. That includes the question
@@ -92,12 +108,6 @@ func cmdSignal(env *Env, args []string) error {
 	// agent leaving, and nobody is left to answer for the window at all.
 	if state == stateWorking || state == stateClear {
 		_ = tmux.SetYielded(w.ID, false)
-	}
-	if w.Stamped() {
-		// Only a window treewright opened gets its name decorated. One the user
-		// opened by hand on a worktree's directory still carries the state option —
-		// harmless, and their status line may read it — but its name is theirs.
-		_ = tmux.SetWaitingMarker(w, state == stateWaiting)
 	}
 	return nil
 }
