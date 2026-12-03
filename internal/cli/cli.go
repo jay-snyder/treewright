@@ -1065,7 +1065,7 @@ it has always been.`,
 		},
 		{
 			name:    reviewsCommand,
-			args:    "[segment|click|refresh] [-d <dir>] " + argRepoFlag,
+			args:    "[segment|click|refresh [--if-due]] [-d <dir>] " + argRepoFlag,
 			summary: "pick a pull request waiting on you and review it in its own window",
 			plugin:  true,
 			long: `A plugin: the GitHub pull requests waiting on your review, in the
@@ -1084,8 +1084,11 @@ own for reviewing sets it in its config.
 
 The list is read from a cache that holds every repository you have pull
 requests in, under ~/.cache/treewright/reviews/, and that is refreshed in the
-background whenever it is more than five minutes old and something is reading
-it. Only this plugin's own commands ever ask GitHub anything.
+background while something is reading it — never sooner than five minutes
+after the last refresh started, however it went. While refreshes fail they
+wait longer, doubling with each failure in a row up to an hour, and half an
+hour from the first when GitHub says it is rate-limiting. Only this plugin's
+own commands ever ask GitHub anything.
 
 The parts tmux runs:
 
@@ -1104,7 +1107,9 @@ The parts tmux runs:
             bind-key -T root MouseDown1Status if-shell -F '#{m:tw-pr-*,#{mouse_status_range}}' { run-shell -b 'treewright reviews click -d "#{pane_current_path}" "#{mouse_status_range}"' } { switch-client -t = }
 
   refresh   asks GitHub now and rewrites the cache, saying what failed if
-            anything did.
+            anything did — whatever the failures before it, since a person
+            asking is not a retry. With --if-due it asks only when the
+            background refresh is due, which is how the pill starts it.
 
 "treewright tmux-init --reviews-key R" binds the list to prefix + R, in a popup,
 and prints both of those lines for you to place.
@@ -1116,6 +1121,7 @@ printed to stdout but segment's pill.`,
 				{"-d, --dir", "directory whose repository this is about (a pane's path, e.g. #{pane_current_path})"},
 				{"--style", "segment: tmux style for the pill (default reverse)"},
 				{"--label", "segment: what the pill says in front of the numbers (default PR)"},
+				{"--if-due", "refresh: ask only when the background refresh is due"},
 				repoFlagDoc,
 			},
 			run: cmdReviews,
